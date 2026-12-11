@@ -1,5 +1,12 @@
 # Changelog
 
+## 4.0.3 - Readable chrome (2026-12-10)
+
+- Muted text and the primary button are easier to read on the dark background.
+- Feed Bay and Note fields have labels. The file picker can load the same file again.
+- The on-page changelog lists 4.0.2 and 4.0.3. The static Shared Reality answer matches the rest of the page.
+- Room-field rules are unchanged. The features card stamp is 4.0.3.
+
 ## 4.0.2 - Card refresh (2026-10-11)
 
 The features infographic and the service-worker cache stamp print 4.0.2.

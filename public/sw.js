@@ -1,15 +1,15 @@
 /* X-Ray offline shell - static assets only, never camera data.
    Network-first for HTML + app JS so broken deploys cannot stick in cache. */
-const CACHE = "xray-v4.0.2";
+const CACHE = "xray-v4.0.3";
 const PRECACHE = [
   "/",
   "/index.html",
-  "/assets/styles.css?v=4.0.2",
-  "/assets/app/main-v400.js?v=4.0.2",
+  "/assets/styles.css?v=4.0.3",
+  "/assets/app/main-v400.js?v=4.0.3",
   "/manifest.webmanifest",
   "/icon-192.png",
   "/icon-512.png",
-  "/apple-touch-icon.png?v=4.0.2",
+  "/apple-touch-icon.png?v=4.0.3",
   "/og.jpg",
 ];
 

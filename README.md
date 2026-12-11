@@ -1,6 +1,6 @@
-# X-Ray 4.0.2 - Grounded Reality
+# X-Ray 4.0.3 - Grounded Reality
 
-![X-Ray 4.0.2. Room messages keep only the fields that type uses.](docs/infographic.png)
+![X-Ray 4.0.3. Room messages keep only the fields that type uses.](docs/infographic.png)
 
 **Your posts. Your room. On this device.**
 
@@ -11,7 +11,11 @@ Spatial posts over live camera, on this device. Import a feed you already have, 
 - **Original experimental app:** https://x-ray.grok.me/
 - **Concept:** [@suddenlyjon](https://x.com/suddenlyjon)
 - **License:** MIT
-- **Version:** 4.0.2 (`VERSION` + [CHANGELOG.md](./CHANGELOG.md))
+- **Version:** 4.0.3 (`VERSION` + [CHANGELOG.md](./CHANGELOG.md))
+
+## What's new in 4.0.3
+
+Muted text and the primary button are easier to read. Feed Bay and Note fields have labels. The on-page changelog includes this version. Room-field rules are unchanged.
 
 ## What's new in 4.0.2
 
@@ -103,6 +107,21 @@ powershell -ExecutionPolicy Bypass -File .\workers\signal\deploy.ps1
 ```
 
 Set the worker URL in `public/index.html` meta `xray-signal`. Without it, same-browser tabs still work via BroadcastChannel. The worker stores SDP and ICE only (2 hour TTL). No camera media.
+
+## Tests
+
+From the repository root:
+
+```powershell
+node .\scripts\test_version_lockstep.js
+node .\scripts\test_share_protocol.mjs
+node .\scripts\test_owned_feed.mjs
+node .\scripts\test_places.mjs
+node .\scripts\test_webrtc_room.mjs
+node .\scripts\test_signal_worker.mjs
+```
+
+These check version lockstep, room-field parsing, feed import, places, room codes, and the signaling worker. They do not need a deploy.
 
 ## Deep links
 
