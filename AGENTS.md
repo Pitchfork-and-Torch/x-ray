@@ -7,6 +7,6 @@ Ship signal: `.\workers\signal\deploy.ps1` (Worker `xray-signal`)
 
 Guest-first. Camera stays on device. Signaling stores SDP and ICE only (2 hour TTL). No TURN daemon. No accounts.
 
-Version: 4.0.2 Grounded Reality. Place Memory and Feed Bay stay on device. Shared Reality messages keep only the fields that type uses. Anchors sync only while the data channel is up.
+Version: 4.0.3 Grounded Reality. Place Memory and Feed Bay stay on device. Shared Reality messages keep only the fields that type uses. Anchors sync only while the data channel is up.
 
 Public copy: ASCII punctuation. EN-first while i18n is paused.

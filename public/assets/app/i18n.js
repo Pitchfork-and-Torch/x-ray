@@ -85,7 +85,7 @@ export const I18N = {
     lockOff: "LOCK OFF",
     whatsNew: "What's new",
     whatsNewBody:
-      "4.0.2 card refresh. Room messages still keep only the fields that type uses. Extra keys are dropped. Place Memory, Feed Bay, and Shared Reality anchors stay. This host does not fetch X. Camera frames stay on this device.",
+      "4.0.3 Grounded Reality. Muted text and the main button are easier to read. Feed Bay and Note fields have labels. Room messages still keep only the fields that type uses. This host does not fetch X. Camera frames stay on this device.",
     onboardingTitle: "Your feed, your room",
     onboarding0: "Your feed, your room. Import locally. Camera stays here.",
     onboarding1: "Camera stays on this device. No account required.",

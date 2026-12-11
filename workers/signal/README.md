@@ -17,7 +17,7 @@ Point the app meta tag `xray-signal` (or `window.__XRAY_SIGNAL__`) at the worker
 
 Without this worker, Shared Reality still works for same-browser tabs via `BroadcastChannel`.
 
-Local tests (no deploy):
+Local tests (no deploy). Run these from the repository root:
 
 ```powershell
 node .\scripts\test_signal_worker.mjs

@@ -1,7 +1,7 @@
 # X-Ray
 > Spatial posts over live camera, on this device. Privacy-first mixed reality for phone, tablet, and desktop.
 
-- Version: 4.0.2
+- Version: 4.0.3
 - Codename: Grounded Reality
 - Live: https://x-ray.jonbailey.xyz/
 - Signaling: https://xray-signal.jonbailey.xyz/

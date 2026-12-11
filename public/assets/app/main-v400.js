@@ -310,6 +310,7 @@ function showStage() {
       $("#btnEnableLock")?.classList.remove("is-hidden");
     }
   }
+  syncBackgroundInert();
   setTimeout(() => $("#btnExit")?.focus(), 50);
 }
 
@@ -373,6 +374,14 @@ function onFeedScroll() {
 
 let sheetReturnFocus = null;
 
+function syncBackgroundInert() {
+  const landing = $("#landing");
+  if (!landing) return;
+  const blockLanding = state.arOpen || $$(".landing-sheet.is-open").length > 0;
+  if (blockLanding) landing.setAttribute("inert", "");
+  else landing.removeAttribute("inert");
+}
+
 function openSheet(id) {
   const prev = document.activeElement;
   closeSheets({ restore: false });
@@ -380,6 +389,7 @@ function openSheet(id) {
   if (!el) return;
   el.classList.add("is-open");
   el.setAttribute("aria-hidden", "false");
+  syncBackgroundInert();
   const sheet = el.querySelector(".sheet");
   if (sheet) {
     sheet.setAttribute("role", "dialog");
@@ -400,6 +410,7 @@ function closeSheets(opts) {
     el.classList.remove("is-open");
     el.setAttribute("aria-hidden", "true");
   });
+  syncBackgroundInert();
   const back = sheetReturnFocus;
   sheetReturnFocus = null;
   if ((!opts || opts.restore !== false) && back && typeof back.focus === "function") {
@@ -1134,9 +1145,11 @@ function bind() {
     void importFeedText(payload, "merge");
   });
   $("#feedFile")?.addEventListener("change", () => {
-    const file = $("#feedFile").files && $("#feedFile").files[0];
+    const input = $("#feedFile");
+    const file = input && input.files && input.files[0];
     if (!file) return;
     if (file.size > MAX_FEED_BYTES) {
+      input.value = "";
       toast("That file is over 400 KB.");
       return;
     }
@@ -1147,6 +1160,7 @@ function bind() {
     };
     reader.onerror = () => toast("Could not read that file.");
     reader.readAsText(file);
+    input.value = "";
   });
 
   $("#placesList")?.addEventListener("click", async (e) => {

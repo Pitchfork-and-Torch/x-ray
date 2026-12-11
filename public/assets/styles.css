@@ -5,8 +5,8 @@
   --surface: #0a0a0a;
   --elevated: #16181c;
   --fg: #e7e9ea;
-  --muted: #71767b;
-  --subtle: #536471;
+  --muted: #7d8389;
+  --subtle: #6e8596;
   --border: rgba(231, 233, 234, 0.12);
   --border-strong: rgba(231, 233, 234, 0.2);
   --accent: #1d9bf0;
@@ -69,7 +69,8 @@ video {
 
 button,
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
   background: none;
@@ -343,13 +344,13 @@ a {
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: #177abe;
   color: #fff;
-  box-shadow: 0 8px 24px rgba(29, 155, 240, 0.28);
+  box-shadow: 0 8px 24px rgba(23, 122, 190, 0.28);
 }
 
 .btn-primary:hover {
-  filter: brightness(1.06);
+  background: #14689f;
 }
 
 .btn-secondary {
@@ -611,6 +612,10 @@ a {
   color: var(--muted);
   text-decoration: underline;
   text-underline-offset: 2px;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 0.15rem;
 }
 
 .footer a:hover {
@@ -787,7 +792,7 @@ html.high-contrast .post-body {
   width: 2.1rem;
   height: 2.1rem;
   border-radius: 999px;
-  background: linear-gradient(135deg, var(--accent), #0a66a8);
+  background: linear-gradient(135deg, #177abe, #0a66a8);
   display: grid;
   place-items: center;
   font-size: 0.75rem;
@@ -1293,7 +1298,10 @@ html.reduced-motion .lock-badge.is-world {
   text-decoration: underline;
   text-underline-offset: 2px;
   cursor: pointer;
-  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.15rem;
 }
 
 .footer .linkish:hover {
