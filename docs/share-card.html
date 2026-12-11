@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>X-Ray share card</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      background: #070712;
+    }
+    .canvas {
+      position: relative;
+      width: 1200px;
+      height: 630px;
+      overflow: hidden;
+      color: #e8eef6;
+      font-family: "Satoshi", "Segoe UI", sans-serif;
+      font-synthesis: none;
+      -webkit-font-smoothing: antialiased;
+      background:
+        radial-gradient(820px 620px at 98% 46%, rgba(124, 32, 176, 0.78), transparent 60%),
+        radial-gradient(560px 380px at 6% 96%, rgba(22, 118, 108, 0.5), transparent 64%),
+        radial-gradient(640px 420px at 0% 22%, rgba(18, 52, 104, 0.42), transparent 70%),
+        linear-gradient(112deg, #071526 0%, #0c1228 46%, #170a30 74%, #280e46 100%);
+    }
+    .badge {
+      position: absolute;
+      left: 78px;
+      top: 64px;
+      height: 40px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 0 14px 0 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(186, 204, 226, 0.42);
+      background: rgba(8, 14, 30, 0.35);
+      color: #ecf4fc;
+      font-family: "Clash Display", "Satoshi", "Segoe UI", sans-serif;
+      font-weight: 500;
+      font-size: 15px;
+      letter-spacing: 0.08em;
+    }
+    .dot {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #3ec6ff;
+      box-shadow: 0 0 10px rgba(62, 198, 255, 0.7);
+    }
+    h1 {
+      position: absolute;
+      left: 72px;
+      top: 149px;
+      margin: 0;
+      font-family: "Clash Display", "Satoshi", "Segoe UI", sans-serif;
+      font-weight: 300;
+      font-size: 94px;
+      line-height: 0.86;
+      letter-spacing: -0.045em;
+      color: #d6f6ff;
+    }
+    .sub {
+      position: absolute;
+      left: 72px;
+      top: 233px;
+      margin: 0;
+      color: #e8eef6;
+      font-family: "Clash Display", "Satoshi", "Segoe UI", sans-serif;
+      font-weight: 500;
+      font-size: 30px;
+      line-height: 1.43;
+      letter-spacing: 0.02em;
+    }
+    .pills {
+      position: absolute;
+      left: 68px;
+      top: 348px;
+      display: flex;
+      gap: 16px;
+    }
+    .pill {
+      height: 42px;
+      display: flex;
+      align-items: center;
+      padding: 0 22px;
+      border-radius: 999px;
+      border: 1.5px solid rgba(118, 196, 220, 0.78);
+      background: rgba(8, 22, 34, 0.18);
+      color: #e7f7ff;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+    .bars {
+      position: absolute;
+      left: 56px;
+      top: 438px;
+      height: 122px;
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+    }
+    .bars span {
+      width: 16px;
+      border-radius: 6px;
+      background: linear-gradient(180deg, rgba(72, 148, 158, 0.58), rgba(34, 88, 96, 0.48));
+    }
+    .credit {
+      position: absolute;
+      left: 72px;
+      top: 550px;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      font-size: 18px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+    }
+    .site { color: #7fd7ff; }
+    .sep {
+      margin: 0 16px;
+      color: #9aafc2;
+    }
+    .by { color: #a8b6c6; }
+    .version {
+      position: absolute;
+      left: 73px;
+      top: 592px;
+      margin: 0;
+      color: #a8c0be;
+      font-size: 16px;
+      font-weight: 500;
+      letter-spacing: -0.01em;
+    }
+    .phone {
+      position: absolute;
+      left: 860px;
+      top: 76px;
+      width: 260px;
+      height: 474px;
+      border-radius: 46px;
+      border: 2px solid rgba(214, 188, 232, 0.55);
+    }
+    .notch {
+      position: absolute;
+      left: 50%;
+      top: 18px;
+      width: 78px;
+      height: 16px;
+      transform: translateX(-50%);
+      border-radius: 8px;
+      background: rgba(146, 64, 168, 0.28);
+      border: 1.5px solid rgba(220, 190, 236, 0.42);
+    }
+    .card {
+      position: absolute;
+      border-radius: 18px;
+      background: rgba(16, 18, 38, 0.94);
+      border: 1px solid rgba(198, 208, 226, 0.34);
+      padding: 16px 20px 16px;
+      box-shadow: 0 14px 30px rgba(0, 0, 0, 0.16);
+    }
+    .card .kicker {
+      margin: 0 0 8px;
+      color: #9ecfff;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+    .card p {
+      margin: 0;
+      color: #f2f6fb;
+      font-weight: 500;
+      font-size: 19.5px;
+      line-height: 1.35;
+      letter-spacing: 0;
+    }
+    .card-local { left: 555px; top: 91px; width: 324px; }
+    .card-feed { left: 755px; top: 264px; width: 348px; }
+    .card-room { left: 585px; top: 426px; width: 348px; }
+  </style>
+</head>
+<body>
+  <article class="canvas">
+    <div class="phone" aria-hidden="true"><div class="notch"></div></div>
+    <div class="badge"><span class="dot"></span>X-RAY v4</div>
+    <h1>X-Ray</h1>
+    <p class="sub">Your posts. Your room.<br />On this device.</p>
+    <div class="pills">
+      <span class="pill">Place Memory</span>
+      <span class="pill">Feed Bay</span>
+      <span class="pill">On this device</span>
+    </div>
+    <div class="bars" aria-hidden="true">
+      <span style="height:46px"></span>
+      <span style="height:78px"></span>
+      <span style="height:34px"></span>
+      <span style="height:96px"></span>
+      <span style="height:58px"></span>
+      <span style="height:120px"></span>
+      <span style="height:42px"></span>
+      <span style="height:88px"></span>
+      <span style="height:64px"></span>
+      <span style="height:50px"></span>
+    </div>
+    <p class="credit"><span class="site">x-ray.jonbailey.xyz</span><span class="sep">|</span><span class="by">Built by @suddenlyjon</span></p>
+    <!-- render_share_card.py replaces the version from the VERSION file. -->
+    <p class="version">X-Ray <span id="card-version">4.0.3</span> Grounded Reality</p>
+    <section class="card card-local">
+      <p class="kicker">@local | Desk</p>
+      <p>Pins stay where you left them.<br />Not a 3D scan.</p>
+    </section>
+    <section class="card card-feed">
+      <p class="kicker">@feed | Owned</p>
+      <p>Import a file you already have.<br />This host does not fetch X.</p>
+    </section>
+    <section class="card card-room">
+      <p class="kicker">@room | Shared</p>
+      <p>Anchors sync on the data channel.<br />Camera stays here.</p>
+    </section>
+  </article>
+</body>
+</html>
