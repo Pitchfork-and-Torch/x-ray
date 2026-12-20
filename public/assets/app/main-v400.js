@@ -1,908 +1,900 @@
-/* X-Ray v4 - Grounded Reality */
-import {
-  state,
-  VERSION,
-  loadSettings,
-  saveSettings,
-  saveLocale,
-} from "./state.js";
-import { t, applyLocale } from "./i18n.js";
+/**
+ * X-Ray entry point. Wires the room, the controls, and the sheets together.
+ * Everything here runs in this tab. Camera frames are drawn to the page and
+ * never sent anywhere.
+ */
+import { DRAFT_KEY, VERSION, loadSettings, saveSettings, state } from "./state.js";
+import { applyLocale, t } from "./i18n.js";
 import { startCamera, stopCamera } from "./camera.js";
 import {
-  orientationSupported,
+  likelyHasMotionSensors,
   needsOrientationPermission,
+  northOffset,
+  orientationSupported,
   startOrientation,
   stopOrientation,
 } from "./sensors/orientation.js";
-import { reanchor, ingestPose } from "./sensors/fusion.js";
 import {
-  buildPosts,
-  applyWorldTransform,
-  updateLockBadge,
+  anchorOnNextReading,
+  gazeAngles,
+  ingestLook,
+  lookAt,
+  lookBy,
+  reanchor,
+  resetLook,
+  resetPose,
+  setAnchor,
+  stepView,
+  worldActive,
+} from "./sensors/fusion.js";
+import { wrap180 } from "./sensors/pose.js";
+import {
   activeLayoutCards,
+  backdrop,
+  buildPosts,
+  cardNode,
+  demoLayout,
   ensureMutableLayout,
+  ensureScene,
+  feedSpot,
+  hintTarget,
+  invalidate,
+  isRoomCard,
+  measureStage,
+  recenterFeed,
+  refreshDepth,
+  renderFrame,
+  resetFeedSpot,
+  roomCards,
+  setFocus,
+  stageMetrics,
+  summonFeed,
+  updateLockBadge,
 } from "./render/depth-stack.js";
-import { sampleAmbient, resetAmbient } from "./ambient.js";
-import { captureStill, captureMoment, momentsSupported } from "./capture.js";
-import {
-  listCaptures,
-  migrateLegacyGallery,
-  loadApiKey,
-  saveApiKey,
-} from "./gallery-idb.js";
-import { localInsight, enrichWithXai } from "./insights.js";
+import { nextSceneId, sceneName } from "./render/scenes.js";
+import { refreshGlass, sampleAmbient } from "./ambient.js";
 import { bindGestures } from "./gestures.js";
-import {
-  setSpatialAudioEnabled,
-  updateSpatialAudio,
-  disposeAudio,
-} from "./audio-spatial.js";
-import {
-  createRoom,
-  joinRoom,
-  leaveRoom,
-  roomInviteUrl,
-  send as roomSend,
-  probeSignal,
-  isSignalLive,
-  getPeerId,
-  setRoomOpenHandler,
-} from "./webrtc-room.js";
-import {
-  PLACE_DEFAULTS,
-  layoutFromPlace,
-  listPlaces,
-  placeFromLayout,
-  restorePlace,
-  savePlaceRecord,
-  deletePlaceRecord,
-} from "./places.js";
-import {
-  MAX_FEED_BYTES,
-  exportFeedJson,
-  loadOwnedFeed,
-  mergeFeed,
-  parseFeedText,
-  saveOwnedFeed,
-} from "./owned-feed.js";
-import {
-  MAX_SHARE_BYTES,
-  buildAnchors,
-  buildBye,
-  buildNoteShare,
-  buildPresence,
-  buildReaction,
-  ghostsFromMessage,
-  parseShare,
-  shareByteLength,
-} from "./share-protocol.js";
-import { gazeAngles, pinCard } from "./pins.js";
+import { disposeAudio, setSpatialAudioEnabled, updateSpatialAudio } from "./audio-spatial.js";
+import { enrichWithXai, localInsight } from "./insights.js";
+import { clearSpot, pinCard, unpinCard } from "./pins.js";
 import { createNote } from "./notes.js";
+import { anchorForPlace, listPlaces, originForSave } from "./places.js";
+import { loadOwnedFeed, saveOwnedFeed } from "./owned-feed.js";
+import { loadApiKey, migrateLegacyGallery, saveApiKey } from "./gallery-idb.js";
 import { probeImmersiveAr, startHitTest } from "./xr-hit.js";
+import { $, $$, announce, bindUi, closeSheets, openSheet, sheetOpen, syncInert, toast } from "./ui.js";
+import { hub } from "./hub.js";
+import { bindCoach, coachEvent, coachTick, startCoach, stopCoach } from "./coach.js";
+import { bindPreview, startPreview, stopPreview } from "./landing-preview.js";
+import { bindCaptures, refreshGalleryThumb, takeMoment, takeStill } from "./features/captures.js";
+import {
+  applyPlace,
+  bindPlaces,
+  cyclePlaces,
+  openPlaces,
+  persistActivePlace,
+  refreshPlacesList,
+} from "./features/places-ui.js";
+import { bindFeedBay, importedCount, openFeedBay, refreshFeedBay, setFeedSource, setFilter } from "./features/feed-ui.js";
+import {
+  bindRoom,
+  burst,
+  joinByCode,
+  openRoomSheet,
+  publishAnchors,
+  refreshRoomUi,
+  sendNote,
+  sendReaction,
+} from "./features/room-ui.js";
 
-const $ = (sel, root = document) => root.querySelector(sel);
-const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+const tr = (key) => t(state, key);
 
-function toast(msg) {
-  const el = $("#toast");
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.add("is-on");
-  clearTimeout(el._t);
-  el._t = setTimeout(() => el.classList.remove("is-on"), 2200);
+/* ---------- layout data ---------- */
+
+function loadDraft() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DRAFT_KEY) || "{}");
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  } catch (_) {
+    return {};
+  }
 }
 
-function announce(extra) {
-  const live = $("#lockLive");
-  if (!live) return;
-  const lock = $("#lockBadge")?.textContent || "";
-  live.textContent = extra ? `${lock}. ${extra}` : lock;
+/** Remember which demo cards were pinned, and where, between visits. */
+function saveDraft() {
+  const stock = new Map(demoLayout().map((card) => [card.id, card]));
+  const draft = {};
+  for (const card of activeLayoutCards()) {
+    const base = stock.get(card.id);
+    if (!base) continue;
+    const pinned = !!card.pinned;
+    if (pinned !== !!base.pinned || (pinned && (card.az !== base.az || card.el !== base.el))) {
+      draft[card.id] = { pinned, az: Number(card.az) || 0, el: Number(card.el) || 0 };
+    }
+  }
+  try {
+    if (Object.keys(draft).length) localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+    else localStorage.removeItem(DRAFT_KEY);
+  } catch (_) {}
 }
 
-function handlesList() {
-  return (state.settings.handles || "")
-    .split(/[,;\s]+/)
-    .map((h) => h.trim())
-    .filter(Boolean);
+/** The cards to show when no saved place is open. */
+function baseLayout() {
+  const notes = state.ownedCards.filter((card) => card.source === "note").map((card) => ({ ...card }));
+  if (state.feedSource === "owned") {
+    if (importedCount()) return state.ownedCards.map((card) => ({ ...card }));
+    state.feedSource = "demo";
+    state.settings.feedSource = "demo";
+  }
+  const draft = loadDraft();
+  return demoLayout()
+    .map((card) => {
+      const saved = draft[card.id];
+      return saved ? { ...card, pinned: !!saved.pinned, az: Number(saved.az) || 0, el: Number(saved.el) || 0 } : card;
+    })
+    .concat(notes);
+}
+
+function feedLabel() {
+  return state.feedSource === "owned" ? `YOUR FEED ${importedCount()}` : "FEED DEMO";
 }
 
 function updateChips() {
   const place = $("#placeChip");
-  const feed = $("#feedChip");
   if (place) {
-    if (state.place && state.place.name) {
-      place.hidden = false;
-      place.textContent = state.place.name;
-    } else {
-      place.hidden = true;
-      place.textContent = "";
-    }
+    place.hidden = !state.place;
+    place.textContent = state.place ? `PLACE ${state.place.name.toUpperCase()}` : "";
+    if (state.place) place.setAttribute("aria-label", `Place: ${state.place.name}. Open Places.`);
   }
+  const feed = $("#feedChip");
   if (feed) {
-    const n = state.feedSource === "owned" ? state.ownedCards.length : activeLayoutCards().length;
-    feed.textContent = state.feedSource === "owned" ? `FEED OWNED ${n}` : "FEED DEMO";
+    const filter = state.feedFilter;
+    feed.textContent = filter ? `FILTER ${filter.toUpperCase()}` : feedLabel();
+    feed.classList.toggle("has-filter", !!filter);
+    feed.setAttribute("aria-label", filter ? `Filtered by ${filter}. Open Feed Bay.` : `${feedLabel()}. Open Feed Bay.`);
   }
-  $$("[data-feed-mode]").forEach((btn) => {
-    btn.setAttribute("aria-pressed", btn.dataset.feedMode === state.feedSource ? "true" : "false");
-  });
-}
-
-function pulseLockMode() {
-  if (state.xrOn) return "WEBXR";
-  if (state.lock.status === "calibrating") return "CALIBRATING";
-  if (state.lock.status === "active" && state.lock.available && state.settings.worldLock) return "WORLD LOCK";
-  return "SCROLL DEPTH";
+  const scene = $("#sceneLabel");
+  if (scene) scene.textContent = sceneName(state.settings.scene);
 }
 
 function updatePulse() {
-  const version = `v${VERSION}`;
-  const cache = `xray-v${VERSION}`;
-  const cam = state.cameraPerm || "not requested";
-  const feed =
-    state.feedSource === "owned" ? `FEED OWNED ${state.ownedCards.length}` : "FEED DEMO";
-  const room = state.room.id
-    ? `${state.room.id} · ${state.room.peers.length} peers · ${state.room.channel}`
-    : "none";
-  const signal = state.signalLive || isSignalLive() ? "live" : "dead";
-  const write = (sel, text) => $$(sel).forEach((el) => {
-    el.textContent = text;
-  });
-  write(".pulse-version", version);
-  write(".pulse-cache", cache);
-  write(".pulse-camera", cam);
-  write(".pulse-lock", pulseLockMode());
-  write(".pulse-feed", feed);
-  write(".pulse-places", String(state.placesCount || 0));
-  write(".pulse-room", room);
-  write(".pulse-signal", signal);
-  const camEl = $("#pulse-camera");
-  if (camEl) camEl.textContent = cam;
-  updateChips();
+  const set = (sel, text) => $$(sel).forEach((el) => (el.textContent = text));
+  set(".pulse-version", `v${VERSION}`);
+  set(".pulse-cache", `xray-v${VERSION}`);
+  set(".pulse-camera", state.cameraPerm);
+  set(".pulse-lock", state.xrOn ? "WEBXR" : $("#lockBadge")?.textContent || tr("lockScroll"));
+  set(".pulse-compass", !worldActive() ? "not in use" : Number.isFinite(northOffset()) ? "found" : "not found yet");
+  set(".pulse-feed", feedLabel());
+  set(".pulse-places", state.place ? `${state.placesCount} (open: ${state.place.name})` : String(state.placesCount));
+  set(".pulse-gallery", String(state.galleryCount || 0));
+  set(".pulse-room", state.room.id ? `${state.room.id} (${state.room.phase})` : "none");
+  set(".pulse-signal", state.signalLive ? "live" : "not checked or unreachable");
 }
+
+/** Rebuild the cards from state and bring the chips and card bar in line. */
+function rebuild() {
+  if (state.focusId && !findCard(state.focusId)) state.focusId = "";
+  buildPosts();
+  updateChips();
+  updateCardBar();
+  refreshFeedBay();
+  if (state.settings.spatialAudio && state.arOpen) setSpatialAudioEnabled(true);
+  updatePulse();
+}
+
+/**
+ * A card was pinned, moved, added, or removed. Redraw, save, and tell a peer.
+ * `card` is the changed card; `removedId` is the id of one that was deleted.
+ */
+function layoutChanged(change = {}) {
+  rebuild();
+  void persistLayout(change);
+  publishAnchors();
+}
+
+async function persistLayout({ card, removedId }) {
+  let ownedDirty = false;
+  if (removedId != null) {
+    const before = state.ownedCards.length;
+    state.ownedCards = state.ownedCards.filter((c) => String(c.id) !== String(removedId));
+    ownedDirty = state.ownedCards.length !== before;
+  }
+  if (card && card.source !== "demo") {
+    const i = state.ownedCards.findIndex((c) => String(c.id) === String(card.id));
+    if (i >= 0) {
+      // A pin moved inside a saved place belongs to that place, not to the feed.
+      if (card.source === "note" || !state.place) {
+        state.ownedCards[i] = { ...card };
+        ownedDirty = true;
+      }
+    } else {
+      state.ownedCards.unshift({ ...card });
+      ownedDirty = true;
+    }
+  }
+  if (ownedDirty) {
+    state.ownedCount = importedCount();
+    try {
+      await saveOwnedFeed(state.ownedCards);
+    } catch (_) {
+      toast("Could not save that change. Storage may be full.");
+    }
+  }
+  if (state.place) await persistActivePlace();
+  else if (state.feedSource === "demo") saveDraft();
+}
+
+/* ---------- preferences ---------- */
 
 function applyPrefs() {
   const s = state.settings;
-  document.documentElement.classList.toggle("reduced-motion", !!s.reducedMotion);
-  document.documentElement.classList.toggle("high-contrast", !!s.highContrast);
-  document.documentElement.classList.toggle("battery-saver", !!s.batterySaver);
-  document.documentElement.style.setProperty("--glass-blend", String(s.blend / 100));
-  document.documentElement.style.setProperty("--depth-scale", String(s.depthScale || 1));
-
-  $$(".post-card").forEach((card) => {
-    card.style.setProperty("--card-alpha", String(0.45 + s.blend / 180));
-  });
-
+  const root = document.documentElement;
+  root.classList.toggle("high-contrast", !!s.highContrast);
+  root.classList.toggle("battery-saver", !!s.batterySaver);
+  root.classList.toggle("reduced-motion", !!s.reducedMotion);
+  const checks = {
+    setWorldLock: s.worldLock,
+    setFollow: s.followFeed !== false,
+    setWalkSafe: s.walkSafe,
+    setInsights: s.showInsights,
+    setSpatialAudio: s.spatialAudio,
+    setBattery: s.batterySaver,
+    setReduced: s.reducedMotion,
+    setContrast: s.highContrast,
+  };
+  for (const [id, on] of Object.entries(checks)) {
+    const el = document.getElementById(id);
+    if (el) el.checked = !!on;
+  }
   const blend = $("#blendSlider");
-  if (blend) blend.value = String(s.blend);
-
-  const map = [
-    ["setWalkSafe", "walkSafe"],
-    ["setInsights", "showInsights"],
-    ["setBattery", "batterySaver"],
-    ["setReduced", "reducedMotion"],
-    ["setContrast", "highContrast"],
-    ["setWorldLock", "worldLock"],
-    ["setSpatialAudio", "spatialAudio"],
-  ];
-  map.forEach(([id, key]) => {
-    const el = $(`#${id}`);
-    if (el) el.checked = !!s[key];
-  });
-
+  if (blend) blend.value = String(s.blend || 72);
+  const secs = $("#momentSeconds");
+  if (secs) secs.value = Number(s.momentSeconds) === 5 ? "5" : "3";
+  const xr = $("#btnXr");
+  if (xr && (s.reducedMotion || s.batterySaver)) xr.hidden = true;
+  refreshGlass();
+  invalidate();
   updateLockBadge();
-  updateChips();
-  setSpatialAudioEnabled(!!s.spatialAudio && state.arOpen);
 }
 
-function setMode(mode, silent) {
-  state.mode = mode;
-  $$(".mode-pill").forEach((btn) => {
-    btn.setAttribute("aria-pressed", btn.dataset.mode === mode ? "true" : "false");
-  });
-  const label = $("#modeLabel");
-  if (label) label.textContent = mode === "live" ? t(state, "live") : t(state, "ambient");
-  if (!silent) {
-    if (mode === "live") {
-      startCamera().then((r) => {
-        updatePulse();
-        if (r.ok) toast(t(state, "toastCam"));
-        else {
-          setMode("demo", true);
-          toast(t(state, "toastDenied"));
-        }
-      });
-    } else {
-      stopCamera();
-      resetAmbient();
-      toast(t(state, "toastDemo"));
-    }
-  }
+/* ---------- the frame loop ---------- */
+
+let lastDraw = 0;
+let lastViewMode = "";
+let placeAlign = null;
+
+/* Frosted glass is the costliest thing on screen to redraw. It steps aside while
+   the room is turning or the feed is scrolling, and comes back once the view rests. */
+const TURN_START = 6; // degrees per second
+const TURN_KEEP = 2.5;
+const REST_MS = 240;
+const motion = { yaw: 0, pitch: 0, at: 0, until: 0, on: false };
+
+function noteMovement(now = performance.now()) {
+  motion.until = now + REST_MS;
 }
 
-function loop(now) {
-  if (!state.arOpen) return;
-  applyWorldTransform();
-  sampleAmbient(now);
-  updateSpatialAudio();
-  const fpsWait = state.settings.batterySaver ? 33 : 0;
-  if (fpsWait) {
-    setTimeout(() => {
-      state.rafId = requestAnimationFrame(loop);
-    }, fpsWait);
-  } else {
-    state.rafId = requestAnimationFrame(loop);
+function trackMovement(view, now) {
+  const dt = now - motion.at;
+  if (motion.at && dt > 0 && dt < 250) {
+    const turned = Math.abs(wrap180(view.yaw - motion.yaw)) + Math.abs(view.pitch - motion.pitch);
+    if ((turned * 1000) / dt > (motion.on ? TURN_KEEP : TURN_START)) noteMovement(now);
   }
+  motion.yaw = view.yaw;
+  motion.pitch = view.pitch;
+  motion.at = now;
+  const on = now < motion.until;
+  if (on === motion.on) return;
+  motion.on = on;
+  $("#arStage")?.classList.toggle("is-moving", on);
+}
+
+function frame(now) {
+  state.rafId = 0;
+  if (!state.arOpen || document.hidden) return;
+  state.rafId = requestAnimationFrame(frame);
+  // Battery saver draws at about half rate.
+  if (state.settings.batterySaver && now - lastDraw < 30) return;
+  lastDraw = now;
+
+  const view = stepView(now);
+  if (view.mode !== lastViewMode) {
+    lastViewMode = view.mode;
+    const stage = $("#arStage");
+    if (stage) stage.dataset.view = view.mode;
+  }
+  alignTick(now);
+  trackMovement(view, now);
+  renderFrame(view, now);
+  sampleAmbient(now, backdrop());
+  if (state.settings.spatialAudio) updateSpatialAudio();
+  coachTick(view);
 }
 
 function startLoop() {
-  cancelAnimationFrame(state.rafId);
-  state.rafId = requestAnimationFrame(loop);
+  if (!state.rafId && state.arOpen && !document.hidden) state.rafId = requestAnimationFrame(frame);
 }
 
 function stopLoop() {
-  cancelAnimationFrame(state.rafId);
+  if (state.rafId) cancelAnimationFrame(state.rafId);
   state.rafId = 0;
 }
 
-async function tryEnableWorldLock(fromGesture) {
-  if (state.settings.reducedMotion || !state.settings.worldLock) {
-    state.lock.status = "fallback";
-    state.lock.available = false;
-    updateLockBadge();
-    announce(t(state, "toastLockOff"));
-    return false;
-  }
-  if (!orientationSupported()) {
-    state.lock.status = "fallback";
-    state.lock.available = false;
-    updateLockBadge();
-    return false;
-  }
-  if (needsOrientationPermission() && !fromGesture) {
-    state.lock.status = "fallback";
-    state.lock.available = false;
-    updateLockBadge();
-    $("#btnEnableLock")?.classList.remove("is-hidden");
-    return false;
-  }
+/* ---------- motion and the anchor ---------- */
 
+let motionBusy = false;
+
+function showMotionPill(on) {
+  const pill = $("#btnEnableLock");
+  if (pill) pill.hidden = !on;
+}
+
+function wantsMotion() {
+  return !!state.settings.worldLock && !state.settings.reducedMotion;
+}
+
+/**
+ * Line the room up with a saved place. With a compass the room faces the way it
+ * did when it was saved. Without one it faces wherever the phone points now.
+ */
+function anchorToPlace(place) {
+  resetFeedSpot();
+  placeAlign = null;
+  if (!worldActive()) {
+    resetLook();
+    return "look";
+  }
+  const lock = state.lock;
+  const found = anchorForPlace(place, lock.heading, northOffset());
+  const savedPitch = Number(place.origin && place.origin.pitch0) || 0;
+  const pitch = found.exact && Math.abs(savedPitch - lock.pitch) < 25 ? savedPitch : lock.pitch;
+  setAnchor(found.heading, pitch);
+  if (found.exact) return "exact";
+  if (place.origin && place.origin.absolute) {
+    // The compass needs a moment after the sensors start. Keep trying briefly.
+    placeAlign = { id: place.id, until: performance.now() + 4000 };
+    return "pending";
+  }
+  return "manual";
+}
+
+function alignTick(now) {
+  if (!placeAlign) return;
+  if (now > placeAlign.until || !state.place || state.place.id !== placeAlign.id || !worldActive()) {
+    placeAlign = null;
+    return;
+  }
+  if (!Number.isFinite(northOffset())) return;
+  const found = anchorForPlace(state.place, state.lock.heading, northOffset());
+  placeAlign = null;
+  if (found.exact) setAnchor(found.heading, state.lock.pitch0);
+}
+
+function currentOrigin() {
+  return originForSave(state.lock.yaw0, state.lock.pitch0, worldActive() ? northOffset() : null);
+}
+
+async function startMotion({ fromGesture = false, quiet = false } = {}) {
+  if (state.lock.available) return true;
+  if (motionBusy || !wantsMotion()) return false;
+  if (!orientationSupported()) {
+    if (!quiet) toast(tr("toastLockSilent"));
+    return false;
+  }
+  motionBusy = true;
   state.lock.status = "requesting";
   updateLockBadge();
-  const res = await startOrientation((pose) => ingestPose(pose));
-  if (!res.ok) {
-    state.lock.status = "fallback";
-    state.lock.available = false;
-    updateLockBadge();
-    toast(t(state, "toastLockDenied"));
-    announce(t(state, "toastLockDenied"));
-    $("#btnEnableLock")?.classList.remove("is-hidden");
+  const result = await startOrientation(ingestLook);
+  motionBusy = false;
+  if (!state.arOpen || !wantsMotion()) {
+    stopMotion();
     return false;
   }
-  state.lock.available = true;
-  if (state.holdOrigin) {
-    state.holdOrigin = false;
+  if (result.ok) {
+    state.lock.available = true;
     state.lock.status = "active";
-  } else {
-    reanchor();
-    state.lock.status = "active";
-  }
-  updateLockBadge();
-  $("#btnEnableLock")?.classList.add("is-hidden");
-  toast(t(state, "toastLockOn"));
-  announce(t(state, "toastLockOn"));
-  return true;
-}
-
-function showStage() {
-  $("#arRoot").classList.add("is-open");
-  $("#arRoot").setAttribute("aria-hidden", "false");
-  document.body.style.overflow = "hidden";
-  buildPosts();
-  applyLocale(state);
-  applyPrefs();
-  startLoop();
-  if (state.settings.worldLock && !state.settings.reducedMotion) {
-    if (!needsOrientationPermission()) {
-      void tryEnableWorldLock(true);
-    } else {
-      state.lock.status = "fallback";
-      updateLockBadge();
-      $("#btnEnableLock")?.classList.remove("is-hidden");
+    showMotionPill(false);
+    if (state.place) anchorToPlace(state.place);
+    else {
+      anchorOnNextReading();
+      resetFeedSpot();
     }
+    if (!quiet) {
+      toast(tr("toastLockOn"));
+      announce(tr("toastLockOn"));
+    }
+  } else {
+    state.lock.available = false;
+    state.lock.status = "fallback";
+    resetPose();
+    // Some browsers only ask for motion access from a tap. Offer one instead of giving up.
+    const askByTap = result.reason === "denied" && !fromGesture && needsOrientationPermission();
+    showMotionPill(askByTap);
+    if (result.reason === "denied" && !askByTap) toast(tr("toastLockDenied"));
+    else if (!quiet && result.reason === "silent") toast(tr("toastLockSilent"));
   }
-  syncBackgroundInert();
-  setTimeout(() => $("#btnExit")?.focus(), 50);
+  invalidate();
+  updateLockBadge();
+  updatePulse();
+  return !!result.ok;
 }
 
-function openAr(preferLive) {
-  state.arOpen = true;
-  if (preferLive) {
-    showStage();
-    startCamera().then((r) => {
-      updatePulse();
-      if (r.ok) {
-        setMode("live", true);
-        toast(t(state, "toastCam"));
-      } else {
-        setMode("demo", true);
-        toast(t(state, "toastDenied"));
-      }
+function stopMotion() {
+  stopOrientation();
+  state.lock.available = false;
+  state.lock.status = "fallback";
+  placeAlign = null;
+  resetPose();
+  resetLook();
+  resetFeedSpot();
+  invalidate();
+  updateLockBadge();
+}
+
+function onLockBadge() {
+  if (state.settings.reducedMotion) {
+    toast("Reduced motion is on, so the room holds still. Drag or use the arrow keys to look.");
+    return;
+  }
+  if (!state.settings.worldLock) {
+    toast("World lock is off.", {
+      action: "Turn on",
+      onAction: () => {
+        state.settings.worldLock = true;
+        saveSettings();
+        applyPrefs();
+        void startMotion({ fromGesture: true });
+      },
     });
+    return;
+  }
+  if (worldActive()) {
+    toast("World lock is on. Cards hold their place as you turn. Re-anchor if they drift.");
+    return;
+  }
+  if (orientationSupported() && likelyHasMotionSensors()) {
+    void startMotion({ fromGesture: true });
+    return;
+  }
+  toast("No motion sensors here. Drag to look around, or use the arrow keys.");
+}
+
+function doReanchor() {
+  if (!state.arOpen) return;
+  if (!state.lock.available && wantsMotion() && needsOrientationPermission() && !$("#btnEnableLock")?.hidden) {
+    void startMotion({ fromGesture: true });
+    return;
+  }
+  const world = worldActive();
+  placeAlign = null;
+  if (world) recenterFeed(state.view.yaw, state.view.pitch);
+  else recenterFeed(0, 0);
+  reanchor();
+  updateLockBadge();
+  const line = world ? tr("toastReanchor") : "Back to the feed, straight ahead.";
+  toast(line);
+  announce(line);
+  coachEvent("reanchor");
+  if (world && state.place) void persistActivePlace();
+}
+
+/** Turn to, or call over, the stream when it is out of view. */
+function bringFeed() {
+  if (worldActive()) {
+    summonFeed();
+    toast("Feed brought to where you are looking.");
+  } else {
+    const spot = feedSpot();
+    lookAt(spot.targetAz, spot.targetEl);
+  }
+}
+
+function followHint(side) {
+  const target = hintTarget(side);
+  if (!target) return;
+  if (target.feed) {
+    bringFeed();
+    return;
+  }
+  if (worldActive()) {
+    const turn = Math.round(Math.abs(wrap180(target.az - state.view.yaw)) / 5) * 5;
+    toast(`Turn ${side} about ${turn} degrees to find it.`);
+  } else {
+    lookAt(target.az, target.el);
+  }
+}
+
+/* ---------- backdrop: demo scene or live camera ---------- */
+
+let modeBusy = false;
+
+async function setMode(mode, opts = {}) {
+  if (modeBusy) return;
+  const stage = $("#arStage");
+  const pills = $$(".mode-pill");
+  let next = mode === "live" ? "live" : "demo";
+  if (next === "live") {
+    modeBusy = true;
+    pills.forEach((pill) => pill.classList.toggle("is-busy", pill.dataset.mode === "live"));
+    const result = await startCamera();
+    modeBusy = false;
+    pills.forEach((pill) => pill.classList.remove("is-busy"));
+    if (!state.arOpen) {
+      stopCamera();
+      return;
+    }
+    if (result.ok) {
+      toast(tr("toastCam"));
+    } else {
+      next = "demo";
+      const lines = { missing: "toastNoCamera", busy: "toastCamBusy", denied: "toastDenied" };
+      const line = lines[result.reason]
+        ? tr(lines[result.reason])
+        : "This browser cannot open the camera. Showing a demo scene instead.";
+      toast(line, { duration: 4200 });
+      announce(line);
+    }
   } else {
     stopCamera();
-    showStage();
-    setMode("demo", true);
-    toast(t(state, "toastDemo"));
+    if (!opts.quiet) toast(tr("toastDemo"));
   }
+  state.mode = next;
+  if (stage) stage.dataset.mode = next;
+  pills.forEach((pill) => pill.setAttribute("aria-pressed", pill.dataset.mode === next ? "true" : "false"));
+  const scene = $("#btnScene");
+  if (scene) scene.hidden = next !== "demo";
+  measureStage();
+  ensureScene();
+  sampleAmbient(performance.now(), backdrop(), true);
+  invalidate();
+  updatePulse();
 }
 
-function closeAr() {
+function cycleScene() {
+  if (state.mode !== "demo") return;
+  const stage = $("#arStage");
+  const swap = () => {
+    state.settings.scene = nextSceneId(state.settings.scene);
+    saveSettings();
+    ensureScene();
+    sampleAmbient(performance.now(), backdrop(), true);
+    updateChips();
+    stage?.classList.remove("scene-swap");
+    const name = sceneName(state.settings.scene);
+    toast(`Scene: ${name}`);
+    announce(`Scene: ${name}`);
+  };
+  if (state.settings.reducedMotion || !stage) {
+    swap();
+    return;
+  }
+  stage.classList.add("scene-swap");
+  setTimeout(swap, 200);
+}
+
+/* ---------- opening and closing the room ---------- */
+
+let pendingLive = false;
+
+async function showStage(live, opts = {}) {
+  closeSheets({ restore: false });
+  const root = $("#arRoot");
+  if (!root) return;
+  const already = state.arOpen;
+  state.arOpen = true;
+  root.classList.add("is-open");
+  root.setAttribute("aria-hidden", "false");
+  document.documentElement.classList.add("ar-open");
+  syncInert();
+  stopPreview();
+  if (!already) {
+    resetLook();
+    resetFeedSpot();
+    lastViewMode = "";
+  }
+  if (!Array.isArray(state.layout) || !state.layout.length) state.layout = baseLayout();
+  rebuild();
+  measureStage();
+  // Ask for motion while the tap that opened the room still counts as a gesture.
+  const canMove = wantsMotion() && orientationSupported() && likelyHasMotionSensors();
+  const early = canMove && opts.motionGesture ? startMotion({ fromGesture: true, quiet: true }) : null;
+  await setMode(live ? "live" : "demo", { quiet: true });
+  if (!state.arOpen) return;
+  startLoop();
+  if (!already) $("#feedScroll")?.focus({ preventScroll: true });
+
+  if (early) await early;
+  else if (canMove) await startMotion({ quiet: true });
+  if (!state.arOpen) return;
+  if (state.settings.spatialAudio) setSpatialAudioEnabled(true);
+  if (!state.settings.seenCoach410) setTimeout(() => state.arOpen && !sheetOpen() && startCoach(), 700);
+}
+
+/** Enter the room. First-time phone visitors get one short screen that explains motion. */
+function openRoom(live) {
+  const firstTime = !state.settings.seenOnboarding400;
+  if (firstTime && wantsMotion() && orientationSupported() && likelyHasMotionSensors()) {
+    pendingLive = !!live;
+    const go = $("#btnOnboardContinue");
+    if (go) go.textContent = live ? tr("enter") : tr("continueDemo");
+    openSheet("onboardingSheet", { focus: "#btnOnboardContinue" });
+    return;
+  }
+  markOnboarded();
+  void showStage(live, { motionGesture: true });
+}
+
+function markOnboarded() {
+  if (state.settings.seenOnboarding400) return;
+  state.settings.seenOnboarding400 = true;
+  state.settings.seenOnboarding = true;
+  saveSettings();
+}
+
+function closeRoom() {
+  if (!state.arOpen) return;
   state.arOpen = false;
   stopLoop();
   stopCamera();
-  stopOrientation();
+  stopMotion();
+  showMotionPill(false);
   disposeAudio();
   void endXr();
-  if (state.room.id) {
-    const bye = parseShare(buildBye(getPeerId()));
-    if (bye.ok) roomSend(bye.msg);
-  }
-  void leaveRoom();
-  $("#arRoot").classList.remove("is-open");
-  $("#arRoot").setAttribute("aria-hidden", "true");
-  document.body.style.overflow = "";
-  closeSheets();
-  state.lock.status = "fallback";
-  state.lock.available = false;
-  updatePulse();
-}
-
-function onFeedScroll() {
-  if (!state.settings.walkSafe) {
-    $$(".chrome").forEach((c) => c.classList.remove("is-hidden"));
-    $("#arVignette")?.classList.remove("is-scrolling");
-    return;
-  }
-  $$(".chrome").forEach((c) => c.classList.add("is-hidden"));
-  $("#arVignette")?.classList.add("is-scrolling");
-  clearTimeout(state.scrollHideTimer);
-  state.scrollHideTimer = setTimeout(() => {
-    $$(".chrome").forEach((c) => c.classList.remove("is-hidden"));
-    $("#arVignette")?.classList.remove("is-scrolling");
-  }, 900);
-}
-
-let sheetReturnFocus = null;
-
-function syncBackgroundInert() {
-  const landing = $("#landing");
-  if (!landing) return;
-  const blockLanding = state.arOpen || $$(".landing-sheet.is-open").length > 0;
-  if (blockLanding) landing.setAttribute("inert", "");
-  else landing.removeAttribute("inert");
-}
-
-function openSheet(id) {
-  const prev = document.activeElement;
+  stopCoach();
+  selectCard("");
   closeSheets({ restore: false });
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.classList.add("is-open");
-  el.setAttribute("aria-hidden", "false");
-  syncBackgroundInert();
-  const sheet = el.querySelector(".sheet");
-  if (sheet) {
-    sheet.setAttribute("role", "dialog");
-    sheet.setAttribute("aria-modal", "true");
-    if (!sheet.hasAttribute("tabindex")) sheet.setAttribute("tabindex", "-1");
-    const title = sheet.querySelector("h2, h3");
-    if (title) {
-      if (!title.id) title.id = id + "-title";
-      sheet.setAttribute("aria-labelledby", title.id);
-    }
-    sheet.focus();
-  }
-  sheetReturnFocus = prev && prev !== document.body ? prev : null;
+  const root = $("#arRoot");
+  root?.classList.remove("is-open");
+  root?.setAttribute("aria-hidden", "true");
+  document.documentElement.classList.remove("ar-open");
+  state.mode = "demo";
+  syncInert();
+  startPreview();
+  updatePulse();
+  $("#btnDemo")?.focus({ preventScroll: true });
 }
 
-function closeSheets(opts) {
-  $$(".sheet-backdrop").forEach((el) => {
-    el.classList.remove("is-open");
-    el.setAttribute("aria-hidden", "true");
-  });
-  syncBackgroundInert();
-  const back = sheetReturnFocus;
-  sheetReturnFocus = null;
-  if ((!opts || opts.restore !== false) && back && typeof back.focus === "function") {
-    back.focus();
-  }
+/* ---------- cards: select, pin, react, insight, delete ---------- */
+
+function findCard(id) {
+  const key = String(id);
+  return (
+    activeLayoutCards().find((card) => String(card.id) === key) ||
+    (state.ghosts || []).find((card) => String(card.id) === key) ||
+    null
+  );
 }
 
-async function showCapturePreview(result) {
-  const img = $("#captureImg");
-  const vid = $("#captureVideo");
-  if (result.kind === "moment") {
-    if (img) img.hidden = true;
-    if (vid) {
-      vid.hidden = false;
-      vid.src = result.dataUrl;
-    }
-  } else {
-    if (vid) {
-      vid.removeAttribute("src");
-      vid.hidden = true;
-    }
-    if (img) {
-      img.hidden = false;
-      img.src = result.dataUrl;
-    }
-  }
-  openSheet("captureSheet");
-}
-
-async function doCaptureStill() {
-  const flash = $("#captureFlash");
-  flash?.classList.remove("is-on");
-  void flash?.offsetWidth;
-  flash?.classList.add("is-on");
-  const result = await captureStill();
-  await showCapturePreview(result);
-  toast(t(state, "toastCap"));
-}
-
-async function doCaptureMoment() {
-  if (!momentsSupported()) {
-    toast("Moments unavailable - still capture only");
-    return doCaptureStill();
-  }
-  const label = $("#modeLabel");
-  const prev = label?.textContent;
-  if (label) label.textContent = t(state, "recording");
-  try {
-    const result = await captureMoment(state.settings.momentSeconds || 3);
-    await showCapturePreview(result);
-    toast(t(state, "toastMoment"));
-  } catch (_) {
-    toast("Moment failed");
-  } finally {
-    if (label) label.textContent = prev || t(state, "ambient");
-  }
-}
-
-async function loadGalleryUi() {
-  const grid = $("#galleryGrid");
-  if (!grid) return;
-  const list = await listCaptures();
-  if (!list.length) {
-    grid.innerHTML = `<p class="empty-state">${t(state, "emptyGallery")}</p>`;
-    return;
-  }
-  grid.innerHTML = list
-    .map((item) => {
-      if (item.kind === "moment") {
-        return `<a href="${item.dataUrl}" download="xray-${item.id}.webm" class="gallery-item is-video"><video src="${item.dataUrl}" muted playsinline></video><span class="tag">Moment</span></a>`;
-      }
-      return `<a href="${item.dataUrl}" download="xray-${item.id}.png" class="gallery-item"><img src="${item.dataUrl}" alt="X-Ray capture" /></a>`;
-    })
-    .join("");
-}
-
-function showInsightOnCard(card) {
+function updateCardBar() {
+  const bar = $("#cardBar");
+  if (!bar) return;
+  const card = state.focusId ? findCard(state.focusId) : null;
+  bar.hidden = !card;
   if (!card) return;
-  const slot = card.querySelector("[data-insight-slot]");
-  if (!slot) return;
-  const text = localInsight(card);
-  slot.textContent = text;
-  slot.hidden = false;
-  card.classList.add("is-insight-open");
-}
-
-function focusCard(card) {
-  $$(".post-card").forEach((el) => el.classList.toggle("is-focused", el === card));
-}
-
-function focusedCard() {
-  return document.querySelector(".post-card.is-focused:not(.is-ghost)");
-}
-
-async function persistActivePlace() {
-  if (!state.place) return;
-  const next = placeFromLayout({
-    id: state.place.id,
-    name: state.place.name,
-    created: state.place.created,
-    origin: { yaw0: state.lock.yaw0, pitch0: state.lock.pitch0 },
-    source: state.feedSource === "owned" ? "owned" : state.place.source || "demo",
-    cards: activeLayoutCards(),
-  });
-  const saved = await savePlaceRecord(next);
-  if (saved.record) state.place = saved.record;
-  state.placesCount = saved.places.length;
-  state.settings.activePlaceId = state.place ? state.place.id : "";
-  saveSettings();
-  updatePulse();
-}
-
-async function reanchorAndSave() {
-  if (!state.lock.available) {
-    await tryEnableWorldLock(true);
-    return;
+  const ghost = !!card.ghost;
+  const note = card.source === "note";
+  const pinned = isRoomCard(card);
+  const label = $("#cardBarLabel");
+  if (label) {
+    label.textContent = ghost
+      ? `Peer pin from ${card.handle || "@peer"}`
+      : note
+        ? "Your note"
+        : `${card.handle || "@local"}${pinned ? " - pinned" : ""}`;
   }
-  reanchor();
-  updateLockBadge();
-  if (state.place) {
-    state.place.origin = { yaw0: state.lock.yaw0, pitch0: state.lock.pitch0 };
-    state.place.updated = Date.now();
-    await persistActivePlace();
+  const pin = $("#btnPin");
+  if (pin) {
+    pin.hidden = ghost || note;
+    pin.textContent = pinned ? "Unpin" : "Pin here";
+    pin.setAttribute("aria-pressed", pinned ? "true" : "false");
   }
-  toast(t(state, "toastReanchor"));
-  announce(t(state, "toastReanchor"));
+  const insight = $("#btnCardInsight");
+  if (insight) insight.hidden = ghost || !state.settings.showInsights;
+  const remove = $("#btnCardRemove");
+  if (remove) remove.hidden = ghost || card.source === "demo";
 }
 
-function applyPlace(place, opts = {}) {
-  const restored = restorePlace(place);
-  if (!restored) {
-    toast("Could not open that place");
-    return;
-  }
-  state.place = restored;
-  state.holdOrigin = true;
-  state.lock.yaw0 = restored.origin.yaw0;
-  state.lock.pitch0 = restored.origin.pitch0;
-  state.layout = layoutFromPlace(restored);
-  if (restored.source === "owned") state.feedSource = "owned";
-  state.settings.activePlaceId = restored.id;
-  state.settings.feedSource = state.feedSource;
-  saveSettings();
-  if (state.arOpen) buildPosts();
-  updateChips();
-  updatePulse();
-  if (!opts.silent) toast(restored.name);
+function selectCard(id) {
+  const next = id && String(id) !== state.focusId ? String(id) : "";
+  setFocus(next);
+  updateCardBar();
+  return next ? cardNode(next) : null;
 }
 
-async function refreshPlacesList() {
-  const list = await listPlaces();
-  state.placesCount = list.length;
-  const root = $("#placesList");
-  if (!root) return list;
-  if (!list.length) {
-    root.innerHTML = `<p class="empty-state">No places yet. Save this room to keep the pins on this device.</p>`;
-    updatePulse();
-    return list;
+/** A clear spot for a new pin: where the user is looking, but not on top of the stream when there is room beside it. */
+function spotForNewPin() {
+  const gaze = gazeAngles();
+  const m = stageMetrics();
+  const feed = feedSpot();
+  const bearing = wrap180(gaze.az - feed.az);
+  const ppd = m.ppd || 10;
+  const clearance = m.colW / 2 + 150;
+  let az = gaze.az;
+  if (Math.abs(bearing) * ppd < clearance && m.w / 2 > clearance + 130) {
+    const pins = roomCards();
+    const count = (side) =>
+      pins.filter((p) => Math.sign(wrap180(p.az - feed.az)) === side && Math.abs(wrap180(p.az - gaze.az)) < 60).length;
+    const side = count(1) <= count(-1) ? 1 : -1;
+    az = wrap180(feed.az + (side * clearance) / ppd);
   }
-  root.innerHTML = list
-    .map((place) => {
-      const name = String(place.name || "Room")
-        .replace(/&/g, "&amp;")
-        .replace(/</g, "&lt;")
-        .replace(/"/g, "&quot;");
-      const id = String(place.id).replace(/"/g, "");
-      return `<div class="place-row"><button type="button" class="btn btn-secondary" data-open-place="${id}">${name}</button><button type="button" class="btn btn-ghost" data-rename-place="${id}">Rename</button><button type="button" class="btn btn-ghost" data-delete-place="${id}">Delete</button></div>`;
-    })
-    .join("");
-  updatePulse();
-  return list;
+  // Leave a pin card's worth of room between neighbours, whatever the zoom.
+  const gap = { az: 250 / ppd, el: 112 / ppd };
+  return clearSpot({ az: Math.round(az * 10) / 10, el: gaze.el }, roomCards(), gap);
 }
 
-async function saveCurrentPlace() {
-  try {
-  const name = ($("#placeNameInput")?.value || "Room").trim() || "Room";
-  const record = placeFromLayout({
-    id: state.place && state.place.name === name ? state.place.id : undefined,
-    name,
-    created: state.place && state.place.name === name ? state.place.created : Date.now(),
-    origin: { yaw0: state.lock.yaw0, pitch0: state.lock.pitch0 },
-    source: state.feedSource === "owned" ? "owned" : "demo",
-    cards: ensureMutableLayout(),
-  });
-  const saved = await savePlaceRecord(record);
-  if (!saved.record) {
-    toast("Could not save place");
-    return;
-  }
-  state.place = saved.record;
-  state.placesCount = saved.places.length;
-  state.settings.activePlaceId = saved.record.id;
-  saveSettings();
-  await refreshPlacesList();
-  updateChips();
-  toast(saved.evicted > 0 ? `Saved ${saved.record.name}. Oldest place removed.` : `Saved ${saved.record.name}`);
-  } catch (_) {
-    toast("Could not save place");
-  }
+function focusedLayoutIndex() {
+  if (!state.focusId) return -1;
+  return ensureMutableLayout().findIndex((card) => String(card.id) === state.focusId);
 }
 
-function layoutHasOwnedText() {
-  return activeLayoutCards().some((card) => card.source === "owned" || card.source === "note");
-}
-
-function anchorsMessage() {
-  let msg = buildAnchors({
-    peerId: getPeerId(),
-    origin: { yaw0: state.lock.yaw0, pitch0: state.lock.pitch0 },
-    cards: activeLayoutCards(),
-    placeName: state.place?.name || "",
-    includeBody: true,
-  });
-  if (shareByteLength(msg) > MAX_SHARE_BYTES) {
-    msg = buildAnchors({
-      peerId: getPeerId(),
-      origin: { yaw0: state.lock.yaw0, pitch0: state.lock.pitch0 },
-      cards: activeLayoutCards(),
-      placeName: state.place?.name || "",
-      includeBody: false,
-    });
-  }
-  const parsed = parseShare(msg);
-  return parsed.ok ? parsed.msg : null;
-}
-
-function shareNotice() {
-  const el = $("#shareTextNotice");
-  if (!el) return;
-  const text = layoutHasOwnedText()
-    ? "This room can send handle labels and short card text from your feed. Camera never leaves. Anchors sync only while the data channel is up. NAT may block rooms. No TURN server."
-    : "Anchors and handle labels sync only while the data channel is up. NAT may block rooms. No TURN server. Camera never leaves.";
-  el.textContent = text;
-}
-
-function publishRoom(alsoAnchors) {
-  const presence = parseShare(buildPresence(getPeerId(), handlesList()));
-  if (presence.ok) roomSend(presence.msg);
-  if (alsoAnchors || state.room.role === "host") {
-    const anchors = anchorsMessage();
-    if (anchors) roomSend(anchors);
-  }
-  shareNotice();
-  updatePulse();
-}
-
-function rememberPeer(peerId) {
-  if (!peerId || peerId === getPeerId()) return;
-  const peers = new Set(state.room.peers);
-  peers.add(peerId);
-  state.room.peers = [...peers];
-  state.room.peerCount = state.room.peers.length;
-}
-
-function burst(card, mark) {
-  if (!card) return;
-  const el = card.querySelector(".react-burst");
-  if (el) {
-    el.textContent = mark || "✦";
-    el.hidden = false;
-  }
-  card.classList.add("is-react");
-  setTimeout(() => {
-    if (el) el.hidden = true;
-    card.classList.remove("is-react");
-  }, 900);
-}
-
-function onRoomMessage(raw) {
-  const parsed = parseShare(raw);
-  if (!parsed.ok) return;
-  const msg = parsed.msg;
-  if (msg.peerId && msg.peerId === getPeerId()) return;
-
-  if (msg.type === "presence") {
-    rememberPeer(msg.peerId);
-    if (state.room.role === "host") {
-      const anchors = anchorsMessage();
-      if (anchors) roomSend(anchors);
-    }
-    const el = $("#roomStatus");
-    if (el) el.textContent = `${state.room.id || ""} · ${state.room.peers.length} ${t(state, "peerHere")}`;
-    announce("Room connected");
-    updatePulse();
-  }
-  if (msg.type === "bye" && msg.peerId) {
-    state.room.peers = state.room.peers.filter((id) => id !== msg.peerId);
-    state.room.peerCount = state.room.peers.length;
-    state.ghosts = (state.ghosts || []).filter((g) => g.peerId !== msg.peerId);
-    if (state.arOpen) buildPosts();
-    updatePulse();
-  }
-  if (msg.type === "handles" && msg.handles?.length) {
-    state.settings.handles = msg.handles.join(", ");
-    saveSettings();
-    buildPosts();
-  }
-  if (msg.type === "anchor" || msg.type === "place" || msg.type === "ghost" || msg.type === "note") {
-    const ghosts = ghostsFromMessage(msg);
-    const peerId = msg.peerId || "peer";
-    state.ghosts = (state.ghosts || []).filter((g) => g.peerId !== peerId).concat(ghosts);
-    if (state.arOpen) buildPosts();
-    announce("Peer anchors updated");
-  }
-  if (msg.type === "reaction") {
-    const card =
-      (msg.cardId && document.querySelector(`[data-id="${String(msg.cardId).replace(/"/g, "")}"]`)) ||
-      focusedCard();
-    burst(card, msg.reaction || "✦");
-  }
-}
-
-function roomStatusLine(signalOk) {
-  if (!state.room.id) return isSignalLive() ? t(state, "signalLive") : t(state, "signalLocal");
-  const path = signalOk ? t(state, "signalLiveShort") : t(state, "signalLocalShort");
-  return `${state.room.id} · ${path} · ${state.room.channel}`;
-}
-
-function showInvite(url) {
-  const el = $("#inviteUrl");
-  if (el) el.textContent = url || "";
-  shareNotice();
-}
-
-async function refreshSignalLine() {
-  const live = await probeSignal();
-  state.signalLive = live;
-  const rs = $("#roomStatus");
-  if (rs && !state.room.id) rs.textContent = live ? t(state, "signalLive") : t(state, "signalLocal");
-  updatePulse();
-  return live;
-}
-
-function pinFocused() {
-  const el = focusedCard();
-  if (!el) {
-    toast("Focus a card, then pin.");
-    return;
-  }
-  const id = el.dataset.id;
-  const layout = ensureMutableLayout();
-  const idx = layout.findIndex((card) => String(card.id) === String(id));
+function togglePin() {
+  const idx = focusedLayoutIndex();
   if (idx < 0) {
-    toast("Focus a card, then pin.");
+    toast("Tap a card first, then Pin here.");
     return;
   }
-  const next = pinCard(layout[idx], gazeAngles(state.lock, state.pointerParallax));
-  if (!next) return;
-  layout[idx] = next;
-  state.layout = layout;
-  buildPosts();
-  document.querySelector(`[data-id="${String(id).replace(/"/g, "")}"]`)?.classList.add("is-focused");
-  void persistActivePlace();
-  if (state.feedSource === "owned") {
-    state.ownedCards = layout.filter((card) => card.source !== "demo");
-    void saveOwnedFeed(state.ownedCards);
-  }
-  toast("Pinned");
-}
-
-async function dropNoteFromSheet() {
-  const text = $("#noteInput")?.value || "";
-  const note = createNote(text, gazeAngles(state.lock, state.pointerParallax));
-  if (!note) {
-    toast("Write a note first");
-    return;
-  }
-  const layout = ensureMutableLayout();
-  layout.push(note);
-  state.layout = layout;
-  state.ownedCards = mergeFeed(state.ownedCards, [note], "merge");
-  state.ownedCount = state.ownedCards.length;
-  await saveOwnedFeed(state.ownedCards);
-  await persistActivePlace();
-  buildPosts();
-  const shared = parseShare(buildNoteShare(getPeerId(), note));
-  if (shared.ok && state.room.id) roomSend(shared.msg);
-  if ($("#noteInput")) $("#noteInput").value = "";
-  closeSheets();
-  toast("Note dropped");
-}
-
-async function setFeedSource(source) {
-  if (source === "owned") {
-    if (!state.ownedCards.length) {
-      toast("Import a file you already have.");
-      openSheet("feedSheet");
-      return;
-    }
-    state.feedSource = "owned";
-    state.layout = state.ownedCards.map((card) => ({ ...card }));
+  const layout = state.layout;
+  const before = layout[idx];
+  if (before.source === "note") return;
+  const wasPinned = isRoomCard(before);
+  const after = wasPinned ? unpinCard(before) : pinCard(before, spotForNewPin());
+  if (!after) return;
+  layout[idx] = after;
+  layoutChanged({ card: after });
+  const undo = () => {
+    const i = state.layout ? state.layout.findIndex((card) => String(card.id) === String(before.id)) : -1;
+    if (i < 0) return;
+    state.layout[i] = before;
+    layoutChanged({ card: before });
+  };
+  if (wasPinned) {
+    toast("Back in the feed.", { action: "Undo", onAction: undo });
   } else {
-    state.feedSource = "demo";
-    state.layout = null;
+    toast("Pinned. It stays at this spot in the room.", { action: "Undo", onAction: undo });
+    try {
+      if (navigator.vibrate) navigator.vibrate(12);
+    } catch (_) {}
+    coachEvent("pin");
   }
-  state.settings.feedSource = state.feedSource;
-  saveSettings();
-  if (state.arOpen) buildPosts();
-  updateChips();
-  updatePulse();
+  announce(wasPinned ? "Card returned to the feed" : "Card pinned");
 }
 
-async function importFeedText(text, mode) {
-  const parsed = parseFeedText(text);
-  if (!parsed.ok) {
-    const map = {
-      "network-url": "This host does not fetch X. Import a file you already have.",
-      "too-large": "That paste is over 400 KB.",
-      html: "HTML was rejected. Paste JSON, NDJSON, or a markdown list.",
-      parse: "Could not read that feed.",
-      empty: "No cards in that feed.",
-    };
-    toast(map[parsed.error] || "Could not read that feed.");
+function removeFocused() {
+  const idx = focusedLayoutIndex();
+  if (idx < 0) return;
+  const layout = state.layout;
+  const card = layout[idx];
+  if (card.source === "demo") return;
+  layout.splice(idx, 1);
+  state.focusId = "";
+  layoutChanged({ removedId: card.id });
+  toast(card.source === "note" ? "Note deleted." : "Card removed from your feed.", {
+    action: "Undo",
+    onAction: () => {
+      const list = ensureMutableLayout();
+      list.splice(Math.min(idx, list.length), 0, card);
+      layoutChanged({ card });
+    },
+  });
+}
+
+function showInsight(node) {
+  if (!node) {
+    toast("Tap a card first.");
+    return null;
+  }
+  const slot = node.querySelector("[data-insight-slot]");
+  if (!slot) return null;
+  if (!slot.hidden && slot.dataset.kind === "local") {
+    slot.hidden = true;
+    return slot;
+  }
+  slot.textContent = localInsight(node);
+  slot.dataset.kind = "local";
+  slot.hidden = false;
+  invalidate();
+  return slot;
+}
+
+async function enrichFocused() {
+  const node = cardNode(state.focusId);
+  if (!node) {
+    toast("Tap a card in the room first, then Enrich.");
     return;
   }
-  state.ownedCards = mergeFeed(state.ownedCards, parsed.cards, mode === "replace" ? "replace" : "merge");
-  state.ownedCount = state.ownedCards.length;
-  await saveOwnedFeed(state.ownedCards);
-  state.feedSource = "owned";
-  state.settings.feedSource = "owned";
-  state.layout = state.ownedCards.map((card) => ({ ...card }));
-  saveSettings();
-  if (state.arOpen) buildPosts();
-  updateChips();
-  updatePulse();
-  toast(parsed.truncated ? `Imported ${state.ownedCards.length} cards. Extra cards were capped.` : `Imported ${parsed.cards.length} cards.`);
-}
-
-function exportFeed() {
-  const cards = state.ownedCards.length ? state.ownedCards : activeLayoutCards();
-  const blob = new Blob([exportFeedJson(cards)], { type: "application/json" });
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = "xray-feed.json";
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast("Feed downloaded on this device");
-}
-
-async function cyclePlaces() {
-  const list = await listPlaces();
-  state.placesCount = list.length;
-  if (!list.length) {
-    toast("No places yet");
-    openSheet("placesSheet");
+  let key = state.settings.apiKey;
+  if (!key) {
+    try {
+      key = await loadApiKey();
+    } catch (_) {
+      key = "";
+    }
+  }
+  if (!key) {
+    toast("Save an xAI key first. It stays in this browser.");
     return;
   }
-  const idx = list.findIndex((place) => place.id === state.place?.id);
-  applyPlace(list[(idx + 1) % list.length]);
+  const slot = node.querySelector("[data-insight-slot]");
+  if (!slot) {
+    toast("Turn on Insight bubbles first.");
+    return;
+  }
+  closeSheets();
+  slot.textContent = "Asking api.x.ai about this card's text...";
+  slot.dataset.kind = "remote";
+  slot.hidden = false;
+  try {
+    slot.textContent = await enrichWithXai(node.dataset.body || "", key);
+  } catch (_) {
+    slot.textContent = localInsight(node);
+    slot.dataset.kind = "local";
+    toast("Enrich did not work. Showing the on-device insight.");
+  }
 }
 
 function reactFocused() {
-  const card = focusedCard();
-  if (!card) {
-    toast("Focus a card, then react.");
+  const node = cardNode(state.focusId);
+  if (!node) {
+    toast("Tap a card first, then React.");
     return;
   }
-  burst(card, "✦");
-  if (!state.room.id) return;
-  const msg = parseShare(buildReaction(getPeerId(), card.dataset.id, "✦"));
-  if (msg.ok) roomSend(msg.msg);
+  burst(node, "✦");
+  sendReaction(state.focusId);
 }
 
-async function maybeStartXr() {
+function dropNote() {
+  const input = $("#noteInput");
+  const note = createNote(input?.value || "", spotForNewPin());
+  if (!note) {
+    toast("Write a note first.");
+    input?.focus();
+    return;
+  }
+  ensureMutableLayout().push(note);
+  if (input) input.value = "";
+  closeSheets();
+  layoutChanged({ card: note });
+  sendNote(note);
+  coachEvent("pin");
+  toast("Note dropped where you are looking.", {
+    action: "Undo",
+    onAction: () => {
+      const i = state.layout ? state.layout.findIndex((card) => card.id === note.id) : -1;
+      if (i < 0) return;
+      state.layout.splice(i, 1);
+      layoutChanged({ removedId: note.id });
+    },
+  });
+}
+
+/* ---------- WebXR plane pins (optional, off by default) ---------- */
+
+async function startXr() {
   if (state.settings.reducedMotion || state.settings.batterySaver) {
-    toast("WebXR is off while reduced motion or battery saver is on.");
+    toast("Plane pins are off while reduced motion or battery saver is on.");
     return;
   }
   const started = await startHitTest({
     reducedMotion: state.settings.reducedMotion,
     batterySaver: state.settings.batterySaver,
     onSelect: (angles) => {
-      const el = focusedCard();
-      if (!el) return;
-      const layout = ensureMutableLayout();
-      const idx = layout.findIndex((card) => String(card.id) === String(el.dataset.id));
+      const idx = focusedLayoutIndex();
       if (idx < 0) return;
-      layout[idx] = pinCard(layout[idx], angles);
-      state.layout = layout;
-      buildPosts();
-      toast("Pinned on a detected plane");
-      void persistActivePlace();
+      const card = state.layout[idx];
+      if (card.source === "note") return;
+      const next = pinCard(card, angles);
+      state.layout[idx] = next;
+      layoutChanged({ card: next });
+      toast("Pinned on a detected surface.");
     },
   });
   state.xrOn = !!started.ok;
-  if (!started.ok) {
-    state.xrOn = false;
-    toast("WebXR hit-test is not available. Pins stay orientation-relative.");
-  } else {
-    toast("WebXR hit-test on. CSS world lock is still the default if you leave.");
-    state.xrSession = started.session;
-  }
+  state.xrSession = started.ok ? started.session : null;
+  toast(
+    started.ok
+      ? "Plane pins on. Tap a card, then tap a surface."
+      : "Plane detection is not available here. Pins stay as directions.",
+  );
   updatePulse();
 }
 
@@ -914,549 +906,463 @@ async function endXr() {
   state.xrSession = null;
 }
 
-function bind() {
-  $("#btnDemo")?.addEventListener("click", () => {
-    if (!state.settings.seenOnboarding400) openSheet("onboardingSheet");
-    else openAr(false);
+/* ---------- binding ---------- */
+
+function bindStage() {
+  const stage = $("#arStage");
+  const room = $("#arRoom");
+  const scroll = $("#feedScroll");
+  if (!stage || !room) return;
+
+  let pressTimer = 0;
+  let pressed = false;
+  let pressAt = null;
+  const cancelPress = () => {
+    clearTimeout(pressTimer);
+    pressTimer = 0;
+  };
+  room.addEventListener("pointerdown", (e) => {
+    const node = e.target.closest(".post-card, .room-pin");
+    pressed = false;
+    cancelPress();
+    if (!node || !state.settings.showInsights) return;
+    pressAt = { x: e.clientX, y: e.clientY };
+    pressTimer = setTimeout(() => {
+      pressed = true;
+      if (state.focusId !== node.dataset.id) selectCard(node.dataset.id);
+      const slot = cardNode(state.focusId)?.querySelector("[data-insight-slot]");
+      if (slot) slot.hidden = true;
+      showInsight(cardNode(state.focusId));
+    }, 520);
   });
-  $("#btnEnter")?.addEventListener("click", () => openAr(true));
-  $("#btnExit")?.addEventListener("click", closeAr);
-  $("#btnCapture")?.addEventListener("click", () => void doCaptureStill());
-  $("#btnMoment")?.addEventListener("click", () => void doCaptureMoment());
-  $("#btnSettings")?.addEventListener("click", async () => {
-    const key = await loadApiKey();
-    state.settings.apiKey = key;
-    const input = $("#apiKeyInput");
-    if (input) input.value = key ? "••••••••" : "";
-    openSheet("settingsSheet");
+  room.addEventListener("pointermove", (e) => {
+    if (pressTimer && pressAt && Math.hypot(e.clientX - pressAt.x, e.clientY - pressAt.y) > 8) cancelPress();
   });
-  $("#btnGallery")?.addEventListener("click", async () => {
-    await loadGalleryUi();
-    openSheet("gallerySheet");
+  for (const type of ["pointerup", "pointercancel", "pointerleave"]) room.addEventListener(type, cancelPress);
+  room.addEventListener("contextmenu", (e) => {
+    if (e.target.closest(".post-card, .room-pin")) e.preventDefault();
   });
-  $("#btnVectors")?.addEventListener("click", () => {
-    $("#handlesInput").value = state.settings.handles || "";
-    void refreshSignalLine();
-    showInvite(roomInviteUrl());
-    openSheet("vectorsSheet");
+
+  stage.addEventListener("click", (e) => {
+    if (e.target.closest("[data-clear-filter]")) {
+      setFilter("");
+      return;
+    }
+    const node = e.target.closest(".post-card, .room-pin");
+    if (node) {
+      if (pressed) {
+        pressed = false;
+        return;
+      }
+      selectCard(node.dataset.id);
+      return;
+    }
+    if (e.target.closest("button, a, .dock, .chrome, .coach")) return;
+    if (state.focusId) selectCard("");
   });
-  $("#btnReanchor")?.addEventListener("click", () => void reanchorAndSave());
-  $("#btnEnableLock")?.addEventListener("click", () => void tryEnableWorldLock(true));
-  $("#btnFeed")?.addEventListener("click", () => openSheet("feedSheet"));
-  $("#btnFeedLanding")?.addEventListener("click", () => openSheet("feedSheet"));
-  $("#btnPlaces")?.addEventListener("click", () => {
-    void refreshPlacesList();
-    openSheet("placesSheet");
+  room.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const node = e.target.closest(".post-card, .room-pin");
+    if (!node || e.target !== node) return;
+    e.preventDefault();
+    selectCard(node.dataset.id);
   });
-  $("#btnPlacesLanding")?.addEventListener("click", () => {
-    void refreshPlacesList();
-    openSheet("placesSheet");
+
+  // Walk-safe: the controls step back while the feed is moving.
+  let walkTimer = 0;
+  scroll?.addEventListener(
+    "scroll",
+    () => {
+      noteMovement();
+      if (!state.settings.walkSafe) return;
+      stage.classList.add("is-walking");
+      clearTimeout(walkTimer);
+      walkTimer = setTimeout(() => stage.classList.remove("is-walking"), 900);
+    },
+    { passive: true },
+  );
+
+  bindGestures({
+    root: stage,
+    onDepthScale: refreshDepth,
+    onScrollFeed: (delta) => {
+      if (scroll) scroll.scrollTop += delta;
+    },
   });
-  $("#btnPlacesSettings")?.addEventListener("click", () => {
-    void refreshPlacesList();
-    openSheet("placesSheet");
+
+  $("#arVideo")?.addEventListener("loadedmetadata", () => {
+    measureStage();
+    invalidate();
   });
-  $("#btnFeedSettings")?.addEventListener("click", () => openSheet("feedSheet"));
-  $("#btnPin")?.addEventListener("click", pinFocused);
-  $("#btnNote")?.addEventListener("click", () => openSheet("noteSheet"));
-  $("#btnPulse")?.addEventListener("click", () => {
-    void refreshSignalLine().then(() => {
-      updatePulse();
-      openSheet("privacySheet");
+
+  let resizeTimer = 0;
+  const onResize = () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (!state.arOpen) return;
+      measureStage();
+      invalidate();
+    }, 60);
+  };
+  window.addEventListener("resize", onResize);
+  window.addEventListener("orientationchange", onResize);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) stopLoop();
+    else startLoop();
+  });
+
+  $("#hintLeft")?.addEventListener("click", () => followHint("left"));
+  $("#hintRight")?.addEventListener("click", () => followHint("right"));
+  $("#feedTab")?.addEventListener("click", bringFeed);
+}
+
+function bindControls() {
+  $("#btnDemo")?.addEventListener("click", () => openRoom(false));
+  $("#btnEnter")?.addEventListener("click", () => openRoom(true));
+  $("#btnExit")?.addEventListener("click", closeRoom);
+  $$(".mode-pill").forEach((pill) => {
+    pill.addEventListener("click", () => {
+      if (pill.dataset.mode !== state.mode) void setMode(pill.dataset.mode);
     });
   });
-  $("#btnDropNote")?.addEventListener("click", () => void dropNoteFromSheet());
-  $("#btnSavePlace")?.addEventListener("click", () => void saveCurrentPlace());
+
+  $("#lockBadge")?.addEventListener("click", onLockBadge);
+  $("#btnEnableLock")?.addEventListener("click", () => void startMotion({ fromGesture: true }));
+  $("#btnReanchor")?.addEventListener("click", doReanchor);
+  $("#placeChip")?.addEventListener("click", () => void openPlaces());
+  $("#feedChip")?.addEventListener("click", () => void openFeedBay());
+
+  $("#btnPin")?.addEventListener("click", togglePin);
+  $("#btnCardInsight")?.addEventListener("click", () => showInsight(cardNode(state.focusId)));
   $("#btnReact")?.addEventListener("click", reactFocused);
-  $("#btnXr")?.addEventListener("click", () => void maybeStartXr());
+  $("#btnCardRemove")?.addEventListener("click", removeFocused);
+  $("#btnCardClose")?.addEventListener("click", () => selectCard(""));
 
-  $$(".mode-pill").forEach((btn) => {
-    btn.addEventListener("click", () => setMode(btn.dataset.mode));
-  });
-  $$("[data-feed-mode]").forEach((btn) => {
-    btn.addEventListener("click", () => void setFeedSource(btn.dataset.feedMode));
-  });
-
-  $("#blendSlider")?.addEventListener("input", (e) => {
-    state.settings.blend = Number(e.target.value);
-    saveSettings();
-    applyPrefs();
-  });
-
-  $("#feedScroll")?.addEventListener("scroll", onFeedScroll, { passive: true });
-
-  const prefMap = [
-    ["setWalkSafe", "walkSafe"],
-    ["setInsights", "showInsights"],
-    ["setBattery", "batterySaver"],
-    ["setReduced", "reducedMotion"],
-    ["setContrast", "highContrast"],
-    ["setWorldLock", "worldLock"],
-    ["setSpatialAudio", "spatialAudio"],
-  ];
-  prefMap.forEach(([id, key]) => {
-    $(`#${id}`)?.addEventListener("change", (e) => {
-      state.settings[key] = e.target.checked;
-      if (key === "reducedMotion" && e.target.checked) {
-        state.lock.status = "fallback";
-        stopOrientation();
-        state.lock.available = false;
-        void endXr();
-      }
-      if (key === "batterySaver" && e.target.checked) void endXr();
-      if (key === "worldLock" && e.target.checked && state.arOpen) void tryEnableWorldLock(true);
-      if (key === "worldLock" && !e.target.checked) {
-        state.lock.status = "off";
-        stopOrientation();
-        state.lock.available = false;
-        toast(t(state, "toastLockOff"));
-        announce(t(state, "toastLockOff"));
-      }
-      if (key === "spatialAudio") setSpatialAudioEnabled(e.target.checked);
-      if (key === "showInsights") buildPosts();
-      saveSettings();
-      applyPrefs();
-    });
-  });
-
-  $("#btnApplyHandles")?.addEventListener("click", () => {
-    state.settings.handles = $("#handlesInput").value.trim();
-    saveSettings();
-    buildPosts();
-    const msg = parseShare({
-      v: 4,
-      type: "handles",
-      peerId: getPeerId(),
-      handles: handlesList(),
-      t: Date.now(),
-    });
-    if (msg.ok && state.room.id) roomSend(msg.msg);
-    closeSheets();
-    toast(t(state, "apply"));
-  });
-
-  $("#btnCreateRoom")?.addEventListener("click", async () => {
-    try {
-      const r = await createRoom(onRoomMessage, () => updatePulse());
-      if ($("#roomCodeInput")) $("#roomCodeInput").value = r.id;
-      publishRoom(true);
-      showInvite(r.inviteUrl);
-      toast(t(state, "toastRoom"));
-      announce("Room connected");
-      const el = $("#roomStatus");
-      if (el) el.textContent = roomStatusLine(r.signalOk);
-      updatePulse();
-    } catch (_) {
-      toast(t(state, "toastRoomFail"));
-      announce("Room failed");
+  $("#btnFeed")?.addEventListener("click", () => void openFeedBay());
+  $("#btnFeedLanding")?.addEventListener("click", () => void openFeedBay());
+  $("#btnFeedSettings")?.addEventListener("click", () => void openFeedBay());
+  $("#btnPlaces")?.addEventListener("click", () => void openPlaces());
+  $("#btnPlacesLanding")?.addEventListener("click", () => void openPlaces());
+  $("#btnPlacesSettings")?.addEventListener("click", () => void openPlaces());
+  $("#btnNote")?.addEventListener("click", () => openSheet("noteSheet", { focus: "#noteInput" }));
+  $("#btnDropNote")?.addEventListener("click", dropNote);
+  $("#noteInput")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      dropNote();
     }
   });
-
-  $("#btnJoinRoom")?.addEventListener("click", async () => {
-    try {
-      const id = $("#roomCodeInput").value.trim();
-      await joinRoom(id, onRoomMessage, () => updatePulse());
-      publishRoom(false);
-      showInvite(roomInviteUrl());
-      toast(t(state, "toastRoomJoin"));
-      announce("Room connected");
-      const el = $("#roomStatus");
-      if (el) el.textContent = roomStatusLine(isSignalLive());
-    } catch (_) {
-      toast(t(state, "toastRoomFail"));
-      announce("Room failed");
-    }
-  });
-
-  $("#btnCopyInvite")?.addEventListener("click", async () => {
-    const url = roomInviteUrl() || `${location.origin}/?room=${$("#roomCodeInput")?.value.trim() || ""}`;
-    showInvite(url);
-    try {
-      await navigator.clipboard.writeText(url);
-      toast(t(state, "copyInvite"));
-    } catch (_) {
-      toast(url);
-    }
-  });
-
-  $("#btnLeaveRoom")?.addEventListener("click", async () => {
-    const bye = parseShare(buildBye(getPeerId()));
-    if (bye.ok) roomSend(bye.msg);
-    await leaveRoom();
-    state.ghosts = [];
-    if (state.arOpen) buildPosts();
-    if ($("#roomStatus")) $("#roomStatus").textContent = "";
-    showInvite("");
-    toast(t(state, "leaveRoom"));
+  $("#btnScene")?.addEventListener("click", cycleScene);
+  $("#btnPulse")?.addEventListener("click", () => {
     updatePulse();
+    openSheet("privacySheet");
   });
-
-  $("#btnSaveKey")?.addEventListener("click", async () => {
-    const v = $("#apiKeyInput").value.trim();
-    if (v && !v.startsWith("•")) {
-      await saveApiKey(v);
-      state.settings.apiKey = v;
-      toast(t(state, "saveKey"));
-    }
-  });
-  $("#btnClearKey")?.addEventListener("click", async () => {
-    await saveApiKey("");
-    state.settings.apiKey = "";
-    $("#apiKeyInput").value = "";
-    toast(t(state, "clearKey"));
-  });
+  $("#btnXr")?.addEventListener("click", () => void startXr());
+  $("#btnSettings")?.addEventListener("click", () => openSheet("settingsSheet"));
 
   $("#btnWhatsNew")?.addEventListener("click", () => openSheet("whatsNewSheet"));
+  $("#btnWhatsNewDemo")?.addEventListener("click", () => openRoom(false));
   $("#btnPrivacy")?.addEventListener("click", () => {
     updatePulse();
     openSheet("privacySheet");
   });
   $("#btnChangelog")?.addEventListener("click", () => openSheet("changelogSheet"));
 
-  $("#btnOnboardContinue")?.addEventListener("click", async () => {
-    state.settings.seenOnboarding400 = true;
-    state.settings.seenOnboarding = true;
-    saveSettings();
-    closeSheets();
-    openAr(false);
-    await tryEnableWorldLock(true);
+  $("#btnOnboardContinue")?.addEventListener("click", () => {
+    markOnboarded();
+    void showStage(pendingLive, { motionGesture: true });
   });
   $("#btnOnboardSkip")?.addEventListener("click", () => {
-    state.settings.seenOnboarding400 = true;
-    state.settings.seenOnboarding = true;
+    markOnboarded();
     state.settings.worldLock = false;
     saveSettings();
+    applyPrefs();
+    void showStage(pendingLive);
+  });
+  $("#btnReplayCoach")?.addEventListener("click", () => {
     closeSheets();
-    openAr(false);
-  });
-
-  $("#btnImportFeed")?.addEventListener("click", () => {
-    void importFeedText($("#feedPaste")?.value || "", $("#feedMergeMode")?.value || "merge");
-  });
-  $("#btnReplaceFeed")?.addEventListener("click", () => {
-    void importFeedText($("#feedPaste")?.value || "", "replace");
-  });
-  $("#btnExportFeed")?.addEventListener("click", exportFeed);
-  $("#btnComposeCard")?.addEventListener("click", () => {
-    const name = $("#composeName")?.value || "Note";
-    const handle = $("#composeHandle")?.value || "@local";
-    const body = $("#composeBody")?.value || "";
-    const payload = JSON.stringify([{ name, handle, body, source: "owned" }]);
-    void importFeedText(payload, "merge");
-  });
-  $("#feedFile")?.addEventListener("change", () => {
-    const input = $("#feedFile");
-    const file = input && input.files && input.files[0];
-    if (!file) return;
-    if (file.size > MAX_FEED_BYTES) {
-      input.value = "";
-      toast("That file is over 400 KB.");
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if ($("#feedPaste")) $("#feedPaste").value = String(reader.result || "");
-      toast("File read on this device. Choose Merge or Replace.");
-    };
-    reader.onerror = () => toast("Could not read that file.");
-    reader.readAsText(file);
-    input.value = "";
-  });
-
-  $("#placesList")?.addEventListener("click", async (e) => {
-    const open = e.target.closest?.("[data-open-place]");
-    const rename = e.target.closest?.("[data-rename-place]");
-    const del = e.target.closest?.("[data-delete-place]");
-    const list = await listPlaces();
-    if (open) {
-      const place = list.find((item) => item.id === open.dataset.openPlace);
-      if (place) {
-        applyPlace(place);
-        if (!state.arOpen) openAr(false);
-        closeSheets();
-      }
-    }
-    if (rename) {
-      const place = list.find((item) => item.id === rename.dataset.renamePlace);
-      const name = ($("#placeNameInput")?.value || "").trim();
-      if (!place || !name) {
-        toast("Type a new name, then Rename.");
-        return;
-      }
-      place.name = name;
-      place.updated = Date.now();
-      await savePlaceRecord(place);
-      if (state.place && state.place.id === place.id) state.place.name = name;
-      await refreshPlacesList();
-      updateChips();
-    }
-    if (del) {
-      const id = del.dataset.deletePlace;
-      const left = await deletePlaceRecord(id);
-      state.placesCount = left.length;
-      if (state.place && state.place.id === id) {
-        state.place = null;
-        state.settings.activePlaceId = "";
-        saveSettings();
-      }
-      await refreshPlacesList();
-      updateChips();
+    if (state.arOpen) startCoach(true);
+    else {
+      state.settings.seenCoach410 = false;
+      saveSettings();
+      openRoom(false);
     }
   });
-
-  $$("[data-close-sheet]").forEach((btn) => btn.addEventListener("click", closeSheets));
-  $$(".sheet-backdrop").forEach((bd) => {
-    bd.addEventListener("click", (e) => {
-      if (e.target === bd) closeSheets();
-    });
-  });
-
-  $("#btnDownload")?.addEventListener("click", () => {
-    if (!state.lastCapture) return;
-    const a = document.createElement("a");
-    a.href = state.lastCapture;
-    a.download = state.lastCaptureKind === "moment" ? `xray-${Date.now()}.webm` : `xray-${Date.now()}.png`;
-    a.click();
-  });
-
-  $("#btnShare")?.addEventListener("click", async () => {
-    if (!state.lastCapture || !navigator.share) return;
-    try {
-      const res = await fetch(state.lastCapture);
-      const blob = await res.blob();
-      const ext = state.lastCaptureKind === "moment" ? "webm" : "png";
-      const file = new File([blob], `xray-capture.${ext}`, { type: blob.type });
-      await navigator.share({ files: [file], title: "X-Ray", text: "Mixed-reality capture, on-device" });
-      toast(t(state, "toastShare"));
-    } catch (_) {}
-  });
-
-  let pressTimer = 0;
-  $("#feedInner")?.addEventListener("pointerdown", (e) => {
-    const card = e.target.closest?.(".post-card");
-    if (!card || card.classList.contains("is-ghost")) return;
-    focusCard(card);
-    pressTimer = setTimeout(() => showInsightOnCard(card), 480);
-  });
-  $("#feedInner")?.addEventListener("pointerup", () => clearTimeout(pressTimer));
-  $("#feedInner")?.addEventListener("pointercancel", () => clearTimeout(pressTimer));
-  $("#feedInner")?.addEventListener("click", (e) => {
-    if (e.target.closest?.(".post-card")) return;
-    if (focusedCard()) pinFocused();
-  });
-  $("#feedInner")?.addEventListener("dblclick", (e) => {
-    const card = e.target.closest?.(".post-card");
-    if (!card || card.classList.contains("is-ghost")) return;
-    focusCard(card);
-    showInsightOnCard(card);
-  });
-
-  $("#btnEnrichInsight")?.addEventListener("click", async () => {
-    const card = document.querySelector(".post-card.is-insight-open, .post-card.is-focused");
-    if (!card) return;
-    const key = state.settings.apiKey || (await loadApiKey());
-    if (!key) {
-      toast(t(state, "apiKeyHint"));
-      return;
-    }
-    try {
-      const body = card.querySelector(".post-body")?.textContent || "";
-      const out = await enrichWithXai(body, key);
-      const slot = card.querySelector("[data-insight-slot]");
-      if (slot) {
-        slot.textContent = out;
-        slot.hidden = false;
-      }
-    } catch (_) {
-      toast("Enrich failed");
-    }
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if ($$(".sheet-backdrop.is-open").length) closeSheets();
-      else if (state.arOpen) closeAr();
-      return;
-    }
-    const typing = e.target && e.target.closest && e.target.closest("input, textarea, select");
-    if (typing || $$(".sheet-backdrop.is-open").length) return;
-    if (!state.arOpen) return;
-    const key = e.key.toLowerCase();
-    if (key === "r") {
-      e.preventDefault();
-      void reanchorAndSave();
-    }
-    if (key === "p") {
-      e.preventDefault();
-      pinFocused();
-    }
-    if (key === "l") {
-      e.preventDefault();
-      void cyclePlaces();
-    }
-    if (key === "n") {
-      e.preventDefault();
-      openSheet("noteSheet");
-    }
-    if (key === "f") {
-      e.preventDefault();
-      openSheet("feedSheet");
-    }
-    if (key === "i") {
-      e.preventDefault();
-      showInsightOnCard(focusedCard());
-    }
-    if (e.key === " " && e.target === document.body) {
-      e.preventDefault();
-      void doCaptureStill();
-    }
-  });
-
-  bindGestures({
-    onDepthScale: () => {
-      document.documentElement.style.setProperty("--depth-scale", String(state.settings.depthScale || 1));
-      applyWorldTransform();
-    },
-  });
-
-  if (!navigator.share) {
-    const s = $("#btnShare");
-    if (s) s.hidden = true;
-  }
-  if (!momentsSupported()) {
-    const m = $("#btnMoment");
-    if (m) m.hidden = true;
-  }
 }
 
-async function applyDeepLinks() {
-  try {
-    const params = new URLSearchParams(location.search);
-    if (params.get("whatsnew") === "1") openSheet("whatsNewSheet");
-    if (params.get("places") === "1") {
-      await refreshPlacesList();
-      openSheet("placesSheet");
-    }
-    if (params.get("import") === "1") openSheet("feedSheet");
-    if (params.get("feed") === "owned") await setFeedSource("owned");
-    const placeId = params.get("place");
-    if (placeId) {
-      const list = await listPlaces();
-      const place = list.find((item) => item.id === placeId);
-      if (place) applyPlace(place, { silent: true });
-      else toast("That place is not on this device.");
-    }
-    if (params.get("demo") === "1") openAr(false);
-    else if (params.get("xray") === "1" || params.get("connect") === "1") openAr(true);
-    else if (placeId) openAr(false);
-    const room = params.get("room");
-    if (room) {
-      if (room.includes("@") || room.includes(",")) {
-        state.settings.handles = decodeURIComponent(room).replace(/[+|]/g, ",");
-        saveSettings();
-        openAr(false);
-      } else {
-        openAr(false);
-        joinRoom(room, onRoomMessage, () => updatePulse())
-          .then(() => {
-            publishRoom(false);
-            toast(t(state, "toastRoomJoin"));
-            announce("Room connected");
-          })
-          .catch(() => {
-            toast(t(state, "toastRoomFail"));
-            announce("Room failed");
-          });
-      }
-    }
-    if (params.get("lock") === "0") {
-      state.settings.worldLock = false;
+function bindSettings() {
+  const toggles = {
+    setWorldLock: "worldLock",
+    setFollow: "followFeed",
+    setWalkSafe: "walkSafe",
+    setInsights: "showInsights",
+    setSpatialAudio: "spatialAudio",
+    setBattery: "batterySaver",
+    setReduced: "reducedMotion",
+    setContrast: "highContrast",
+  };
+  for (const [id, key] of Object.entries(toggles)) {
+    document.getElementById(id)?.addEventListener("change", (e) => {
+      const on = !!e.target.checked;
+      state.settings[key] = on;
       saveSettings();
       applyPrefs();
+      if (key === "worldLock" || key === "reducedMotion") {
+        if (wantsMotion()) {
+          if (state.arOpen) void startMotion({ fromGesture: true });
+        } else {
+          stopMotion();
+          showMotionPill(false);
+          if (key === "worldLock") toast(tr("toastLockOff"));
+        }
+      }
+      if (key === "spatialAudio") setSpatialAudioEnabled(on && state.arOpen);
+      if (key === "showInsights") rebuild();
+      if (key === "batterySaver" || key === "reducedMotion") {
+        if (on) void endXr();
+        if (state.arOpen) ensureScene();
+      }
+      if (key === "followFeed" && on) resetFeedSpot();
+      if (key === "walkSafe" && !on) $("#arStage")?.classList.remove("is-walking");
+    });
+  }
+  $("#blendSlider")?.addEventListener("input", (e) => {
+    state.settings.blend = Number(e.target.value) || 72;
+    refreshGlass();
+  });
+  $("#blendSlider")?.addEventListener("change", saveSettings);
+  $("#momentSeconds")?.addEventListener("change", (e) => {
+    state.settings.momentSeconds = Number(e.target.value) === 5 ? 5 : 3;
+    saveSettings();
+  });
+
+  $("#btnSaveKey")?.addEventListener("click", async () => {
+    const input = $("#apiKeyInput");
+    const value = (input?.value || "").trim();
+    if (!value) {
+      toast("Paste a key first.");
+      return;
     }
-    if (params.get("xr") === "1") {
-      const ok = await probeImmersiveAr();
-      const btn = $("#btnXr");
-      if (btn) btn.hidden = !ok;
-      if (!ok) toast("WebXR hit-test is not available on this browser.");
+    try {
+      await saveApiKey(value);
+      state.settings.apiKey = value;
+      if (input) input.value = "";
+      toast("Key saved in this browser only.");
+    } catch (_) {
+      toast("Could not save the key.");
     }
-    const keys = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr"];
-    if ([...params.keys()].some((k) => keys.includes(k))) {
-      keys.forEach((k) => params.delete(k));
-      const q = params.toString();
-      history.replaceState({}, "", location.pathname + (q ? `?${q}` : "") + location.hash);
-    }
-  } catch (_) {}
+  });
+  $("#btnClearKey")?.addEventListener("click", async () => {
+    try {
+      await saveApiKey("");
+    } catch (_) {}
+    state.settings.apiKey = "";
+    const input = $("#apiKeyInput");
+    if (input) input.value = "";
+    toast("Key removed from this browser.");
+  });
+  $("#btnEnrichInsight")?.addEventListener("click", () => void enrichFocused());
 }
+
+function bindKeys() {
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (sheetOpen()) closeSheets();
+      else if (state.focusId) selectCard("");
+      else if (state.arOpen) closeRoom();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const typing = e.target && e.target.closest && e.target.closest("input, textarea, select, [contenteditable]");
+    if (typing || sheetOpen() || !state.arOpen) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const run = (fn) => {
+      e.preventDefault();
+      fn();
+    };
+    if (key === "ArrowLeft") run(() => !worldActive() && lookBy(-15, 0));
+    else if (key === "ArrowRight") run(() => !worldActive() && lookBy(15, 0));
+    else if (key === "r") run(doReanchor);
+    else if (key === "p") run(togglePin);
+    else if (key === "l") run(() => void cyclePlaces());
+    else if (key === "n") run(() => openSheet("noteSheet", { focus: "#noteInput" }));
+    else if (key === "f") run(() => void openFeedBay());
+    else if (key === "i") run(() => showInsight(cardNode(state.focusId)));
+    else if (key === "s") run(cycleScene);
+    else if (key === "m") run(() => void takeMoment());
+    else if (key === " " && !e.target.closest("button, a, .post-card, .room-pin")) run(() => void takeStill());
+  });
+}
+
+/* ---------- links into the app ---------- */
+
+const LINK_KEYS = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr", "scene"];
+
+async function applyDeepLinks() {
+  let params;
+  try {
+    params = new URLSearchParams(location.search);
+  } catch (_) {
+    return false;
+  }
+  let acted = false;
+  const scene = params.get("scene");
+  if (scene) {
+    state.settings.scene = ["studio", "neon", "dusk", "day"].includes(scene) ? scene : state.settings.scene;
+    saveSettings();
+  }
+  if (params.get("lock") === "0") {
+    state.settings.worldLock = false;
+    saveSettings();
+    applyPrefs();
+  }
+  if (params.get("feed") === "owned") setFeedSource("owned", { silent: true });
+
+  const placeId = params.get("place");
+  if (placeId) {
+    const list = await listPlaces().catch(() => []);
+    const place = list.find((item) => item.id === placeId);
+    if (place) applyPlace(place, { silent: true });
+    else toast("That place is not saved on this device.");
+  }
+
+  const room = params.get("room");
+  const handlesLink = room && (room.includes("@") || room.includes(","));
+  if (handlesLink) {
+    state.settings.handles = room.replace(/[+|]/g, ",");
+    saveSettings();
+    const input = $("#handlesInput");
+    if (input) input.value = state.settings.handles;
+  }
+
+  if (params.get("xray") === "1" || params.get("connect") === "1") {
+    markOnboarded();
+    await showStage(true);
+    acted = true;
+  } else if (params.get("demo") === "1" || placeId || room) {
+    markOnboarded();
+    await showStage(false);
+    acted = true;
+  }
+  if (room && !handlesLink) {
+    openRoomSheet();
+    void joinByCode(room);
+  }
+
+  if (params.get("whatsnew") === "1") {
+    openSheet("whatsNewSheet");
+    acted = true;
+  }
+  if (params.get("places") === "1") {
+    await openPlaces();
+    acted = true;
+  }
+  if (params.get("import") === "1") {
+    await openFeedBay();
+    acted = true;
+  }
+  if (params.get("xr") === "1") {
+    const ok = await probeImmersiveAr();
+    const btn = $("#btnXr");
+    if (btn) btn.hidden = !ok || state.settings.reducedMotion || state.settings.batterySaver;
+    if (!ok) toast("Plane detection is not available in this browser.");
+  }
+
+  if ([...params.keys()].some((key) => LINK_KEYS.includes(key))) {
+    LINK_KEYS.forEach((key) => params.delete(key));
+    const rest = params.toString();
+    try {
+      history.replaceState({}, "", location.pathname + (rest ? `?${rest}` : "") + location.hash);
+    } catch (_) {}
+  }
+  return acted;
+}
+
+/* ---------- start ---------- */
 
 async function init() {
   loadSettings();
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+  if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
     state.settings.reducedMotion = true;
   }
   document.documentElement.dataset.appVersion = VERSION;
-  document.querySelectorAll("span[data-xray-version]").forEach((el) => {
-    el.textContent = `v${VERSION}`;
-  });
+  $$("[data-xray-version]").forEach((el) => (el.textContent = `v${VERSION}`));
 
-  setRoomOpenHandler(() => {
-    if (state.room.role === "host") {
-      const anchors = anchorsMessage();
-      if (anchors) roomSend(anchors);
-    }
-    announce("Room connected");
-    updatePulse();
+  Object.assign(hub, {
+    rebuild,
+    layoutChanged,
+    updatePulse,
+    openRoom,
+    setFeedSource,
+    currentOrigin,
+    anchorToPlace,
+    baseLayout,
   });
 
   applyLocale(state);
+  bindUi();
   applyPrefs();
-  bind();
+  bindStage();
+  bindControls();
+  bindSettings();
+  bindKeys();
+  bindCoach();
+  bindCaptures();
+  bindPlaces();
+  bindFeedBay();
+  bindRoom();
+  bindPreview(() => openRoom(false));
+  updateChips();
   updatePulse();
-
-  const defaults = $("#placeDefaults");
-  if (defaults) {
-    defaults.innerHTML = PLACE_DEFAULTS.map((name) => `<option value="${name}"></option>`).join("");
-  }
 
   try {
     await migrateLegacyGallery();
+  } catch (_) {}
+  try {
     state.settings.apiKey = await loadApiKey();
+  } catch (_) {}
+  try {
     state.ownedCards = await loadOwnedFeed();
-    state.ownedCount = state.ownedCards.length;
-    const notes = state.ownedCards.filter((card) => card.source === "note");
-    if (state.feedSource === "owned" && state.ownedCards.length) {
-      state.layout = state.ownedCards.map((card) => ({ ...card }));
-    } else if (notes.length) {
-      state.layout = ensureMutableLayout().concat(notes);
-    }
+  } catch (_) {
+    state.ownedCards = [];
+  }
+  state.ownedCount = importedCount();
+  state.layout = baseLayout();
+  try {
     const places = await listPlaces();
     state.placesCount = places.length;
-    if (state.settings.activePlaceId) {
-      const active = places.find((place) => place.id === state.settings.activePlaceId);
-      if (active) applyPlace(active, { silent: true });
-    }
+    const active = state.settings.activePlaceId && places.find((place) => place.id === state.settings.activePlaceId);
+    if (active) applyPlace(active, { silent: true });
   } catch (_) {}
+  void refreshGalleryThumb();
+  refreshFeedBay();
+  refreshRoomUi();
+  updateChips();
 
-  await applyDeepLinks();
+  const acted = await applyDeepLinks();
   updatePulse();
 
-  const xrOk = await probeImmersiveAr();
-  const xrBtn = $("#btnXr");
-  if (xrBtn) xrBtn.hidden = !xrOk || state.settings.reducedMotion || state.settings.batterySaver;
+  probeImmersiveAr()
+    .then((ok) => {
+      const btn = $("#btnXr");
+      if (btn && ok && !state.settings.reducedMotion && !state.settings.batterySaver) btn.hidden = false;
+    })
+    .catch(() => {});
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
 
-  if (!state.settings.seenWhatsNew400) {
-    setTimeout(() => {
-      if (!state.arOpen && !state.settings.seenWhatsNew400) {
-        openSheet("whatsNewSheet");
-        state.settings.seenWhatsNew400 = true;
-        state.settings.seenWhatsNew = true;
-        saveSettings();
-      }
-    }, 600);
+  // Tell returning visitors what changed, once. New visitors go straight to the room.
+  if (!state.settings.seenWhatsNew410) {
+    const show = state.returning && !acted;
+    state.settings.seenWhatsNew410 = true;
+    saveSettings();
+    if (show) {
+      setTimeout(() => {
+        if (!state.arOpen && !sheetOpen()) openSheet("whatsNewSheet");
+      }, 700);
+    }
   }
 }
 

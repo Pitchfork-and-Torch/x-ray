@@ -1,24 +1,24 @@
 import { state } from "./state.js";
-import { getWorldRotation } from "./sensors/fusion.js";
+import { wrap180 } from "./sensors/pose.js";
 
 let ctx = null;
 let master = null;
 let nodes = [];
 
 export function setSpatialAudioEnabled(on) {
-  if (!on) {
-    stopAll();
-    return;
-  }
+  stopAll();
+  if (!on) return;
   try {
     ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
     if (ctx.state === "suspended") ctx.resume();
-    master = master || ctx.createGain();
-    master.gain.value = 0.08;
-    master.connect(ctx.destination);
-    // soft nearby ticks for near cards
+    if (!master) {
+      master = ctx.createGain();
+      master.gain.value = 0.08;
+      master.connect(ctx.destination);
+    }
+    // A soft tone for each pin, panned to where it sits in the room.
     nodes = [];
-    const nearCards = document.querySelectorAll(".post-card.near");
+    const nearCards = document.querySelectorAll("#arRoom .room-pin:not(.is-ghost)");
     nearCards.forEach((card, i) => {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
@@ -37,20 +37,20 @@ export function setSpatialAudioEnabled(on) {
       nodes.push({ osc, g, panner, card });
     });
   } catch (_) {
-    // ignore
+    // No audio on this device. The room works without it.
   }
 }
 
 export function updateSpatialAudio() {
   if (!state.settings.spatialAudio || !ctx || !nodes.length) return;
-  const { rotY } = getWorldRotation();
   nodes.forEach((n, i) => {
     const az = Number(n.card.dataset.az || 0);
-    const rel = az + rotY;
-    if (n.panner) n.panner.pan.value = Math.max(-1, Math.min(1, rel / 40));
-    // gentle pulse
+    const rel = wrap180(az - state.view.yaw);
     const t = ctx.currentTime;
-    const pulse = 0.002 + 0.004 * (0.5 + 0.5 * Math.sin(t * 2 + i));
+    if (n.panner) n.panner.pan.setTargetAtTime(Math.sin((rel * Math.PI) / 180), t, 0.08);
+    // Quieter behind you, with a slow breath so it never reads as a steady hum.
+    const ahead = 0.35 + 0.65 * Math.max(0, Math.cos((rel * Math.PI) / 180));
+    const pulse = (0.002 + 0.004 * (0.5 + 0.5 * Math.sin(t * 2 + i))) * ahead;
     n.g.gain.setTargetAtTime(pulse, t, 0.05);
   });
 }

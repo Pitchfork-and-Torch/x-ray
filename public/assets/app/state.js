@@ -10,8 +10,8 @@ export const IDB_STORE = "gallery";
 export const API_KEY_STORE = "secrets";
 export const PLACES_STORE = "places";
 export const FEED_STORE = "feed";
+export const DRAFT_KEY = "xray-v4-draft";
 
-/** @type {import('./types.js').AppState} */
 export const state = {
   locale: "en",
   arOpen: false,
@@ -35,23 +35,29 @@ export const state = {
     seenWhatsNew400: false,
     seenOnboarding: false,
     seenOnboarding400: false,
+    seenWhatsNew410: false,
+    seenCoach410: false,
+    followFeed: true,
+    scene: "studio",
     feedSource: "demo",
     activePlaceId: "",
   },
   lock: {
     status: "fallback", // off | requesting | active | fallback | calibrating
+    available: false,
+    absolute: false,
+    // Filtered camera look direction from the sensors, in degrees.
+    heading: 0,
+    pitch: 0,
+    roll: 0,
+    // The anchor: the look direction that counts as straight ahead in the room.
     yaw0: 0,
     pitch0: 0,
-    yaw: 0,
-    pitch: 0,
-    filtYaw: 0,
-    filtPitch: 0,
-    available: false,
   },
-  scrollHideTimer: null,
-  lastCapture: null,
-  lastCaptureKind: "still",
-  ambient: { r: 20, g: 24, b: 32, luma: 0.12 },
+  // Where the view points relative to the anchor. mode: world | look | static
+  view: { yaw: 0, pitch: 0, roll: 0, mode: "look" },
+  returning: false,
+  ambient: { r: 20, g: 24, b: 32, luma: 0.12, bright: 0.12 },
   room: {
     id: null,
     role: null,
@@ -59,6 +65,8 @@ export const state = {
     connected: false,
     channel: "off",
     peerCount: 0,
+    phase: "idle",
+    signalOk: false,
   },
   rafId: 0,
   pointerParallax: { x: 0, y: 0 },
@@ -68,16 +76,21 @@ export const state = {
   ghosts: [],
   ownedCards: [],
   ownedCount: 0,
+  feedFilter: "",
+  focusId: "",
   placesCount: 0,
+  galleryCount: 0,
   cameraPerm: "not requested",
-  holdOrigin: false,
   signalLive: false,
 };
 
 export function loadSettings() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) Object.assign(state.settings, JSON.parse(raw));
+    if (raw) {
+      Object.assign(state.settings, JSON.parse(raw));
+      state.returning = true;
+    }
   } catch (_) {}
   // migrate v2 settings
   try {

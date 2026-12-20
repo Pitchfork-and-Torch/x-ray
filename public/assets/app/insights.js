@@ -20,25 +20,25 @@ export function localInsight(card) {
       break;
     }
   }
-  tips.push(`Mood: ${mood}`);
+  tips.push(`Mood: ${mood}.`);
 
   const luma = state.ambient.luma;
   if (state.mode === "live") {
-    if (luma > 0.55) tips.push("Bright scene - try glass blend ~65 and high contrast outdoors.");
-    else if (luma < 0.18) tips.push("Low light - high contrast helps cards read.");
-    else tips.push("Mid light - ambient tint is matching the room.");
+    if (luma > 0.55) tips.push("Bright scene. The glass has darkened so text stays readable.");
+    else if (luma < 0.18) tips.push("Low light. The glass is running clear.");
+    else tips.push("Mid light. The glass tint is matching the room.");
   } else {
-    tips.push("Ambient demo - enable Live camera for room-matched tint.");
+    tips.push("Demo scene. Switch to Live to match your own room.");
   }
 
-  if (state.lock.status === "active" && state.lock.available) {
-    tips.push("World lock on. Re-anchor after you change rooms.");
+  if (state.view.mode === "world") {
+    tips.push("World lock is on. Re-anchor after you change rooms.");
   } else {
-    tips.push("Scroll depth mode. Enable world lock for room pinning.");
+    tips.push("Drag to look around. Turn on motion on a phone to hold cards in the room.");
   }
 
   if (base) tips.push(base);
-  return tips.join(" · ");
+  return tips.join(" ");
 }
 
 export async function enrichWithXai(text, apiKey) {
