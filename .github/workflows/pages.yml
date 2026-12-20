@@ -11,8 +11,18 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check
+        run: node scripts/test_all.mjs --no-browser
+      # Puts the app's code in a folder named after this release, so no cache can mix releases.
+      - name: Build
+        run: node scripts/build.mjs
+      # Run from the repository root: the site comes from dist/, and the /api/x/
+      # endpoints are picked up from functions/ next to it.
       - uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy public --project-name=x-ray-jonbailey
+          command: pages deploy dist --project-name=x-ray-jonbailey

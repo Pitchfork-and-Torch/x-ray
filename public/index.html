@@ -41,7 +41,8 @@
   <link rel="icon" href="/icon-192.png" type="image/png" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=4.1.0" sizes="180x180" />
   <link rel="apple-touch-icon" href="/icon-512.png?v=4.1.0" sizes="512x512" />
-  <link rel="stylesheet" href="/assets/styles.css?v=4.1.0" />
+  <meta name="xray-build" content="dev" />
+  <link rel="stylesheet" href="/assets/styles.css" />
 
   <script type="application/ld+json">
   {
@@ -866,7 +867,40 @@
     </div>
   </div>
 
-  <script type="module" src="/assets/app/main-v400.js?v=4.1.0" data-xray-main="1"></script>
+  <script>
+    /* recover:start */
+    // A saved copy of this page can outlive the release it belongs to. If its app
+    // code is gone from the server, forget the saved copies and load the page again, once.
+    window.xrayRecover = function () {
+      try {
+        if (sessionStorage.getItem("xray-recovered")) return;
+        sessionStorage.setItem("xray-recovered", "1");
+      } catch (_) {
+        return;
+      }
+      var jobs = [];
+      try {
+        if (navigator.serviceWorker) {
+          jobs.push(
+            navigator.serviceWorker.getRegistrations().then(function (all) {
+              return Promise.all(all.map(function (one) { return one.unregister(); }));
+            })
+          );
+        }
+        if (window.caches) {
+          jobs.push(
+            caches.keys().then(function (names) {
+              return Promise.all(names.map(function (name) { return caches.delete(name); }));
+            })
+          );
+        }
+      } catch (_) {}
+      var again = function () { location.replace("/?fresh=" + Date.now()); };
+      Promise.all(jobs).then(again, again);
+    };
+    /* recover:end */
+  </script>
+  <script type="module" src="/assets/app/main-v400.js" data-xray-main="1" onerror="xrayRecover()"></script>
   <script defer src="https://hits.jonbailey.xyz/c.js" data-site="x-ray"></script>
 </body>
 </html>

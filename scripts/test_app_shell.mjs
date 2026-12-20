@@ -132,31 +132,30 @@ for (const m of html.matchAll(/aria-(?:labelledby|controls|describedby)="([^"]+)
   for (const id of m[1].split(/\s+/)) ok(idSet.has(id), `aria reference to missing #${id}`);
 }
 for (const m of html.matchAll(/<label[^>]*\sfor="([^"]+)"/g)) ok(idSet.has(m[1]), `label for missing #${m[1]}`);
-ok(/<script type="module" src="\/assets\/app\/main-v400\.js\?v=[\d.]+"/.test(html), "page loads the entry module");
+// No version stamps here: scripts/build.mjs gives every release's code an address of its own.
+ok(/<script type="module" src="\/assets\/app\/main-v400\.js" data-xray-main="1" onerror="xrayRecover\(\)">/.test(html), "page loads the entry module");
+ok(/<link rel="stylesheet" href="\/assets\/styles\.css" \/>/.test(html), "page loads the stylesheet");
+ok(/<meta name="xray-build" content="dev" \/>/.test(html), "page carries a build tag for the build to fill in");
+ok(/window\.xrayRecover = function/.test(html), "page can recover from a saved copy that outlived its release");
 ok(!/<script(?![^>]*type="(?:module|application\/ld\+json)")[^>]*src="\/assets\/app/.test(html), "no classic app scripts");
 
 /* ---------- offline cache ---------- */
 
 const sw = await readFile(path.join(pub, "sw.js"), "utf8");
-const listMatch = sw.match(/const PRECACHE = \[([\s\S]*?)\];/);
-ok(!!listMatch, "service worker has a precache list");
-const precache = listMatch ? [...listMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
-const precachePaths = new Set(precache.map((url) => url.split("?")[0]));
-for (const url of precache) {
-  const clean = url.split("?")[0];
-  const file = path.join(pub, clean === "/" ? "index.html" : clean);
-  ok(existsSync(file), `precache lists ${url}, which is not in public/`);
-}
-for (const file of files) {
-  ok(precachePaths.has("/assets/app/" + rel(file)), `precache is missing /assets/app/${rel(file)}`);
-}
-ok(precachePaths.has("/assets/styles.css"), "precache has the stylesheet");
-ok(new Set(precache).size === precache.length, "precache has no duplicates");
-
-// The page and the cache must ask for the same stylesheet and entry URLs, query and all.
-for (const m of html.matchAll(/(?:href|src)="(\/assets\/(?:styles\.css|app\/main-v400\.js)\?v=[\d.]+)"/g)) {
-  ok(precache.includes(m[1]), `precache does not have ${m[1]} exactly as the page asks for it`);
-}
+const list = (name) => {
+  const m = sw.match(new RegExp(`const ${name} = \\[([\\s\\S]*?)\\];`));
+  ok(!!m, `service worker lists its ${name.toLowerCase()} files`);
+  return m ? [...m[1].matchAll(/"([^"]+)"/g)].map((x) => x[1]) : [];
+};
+const code = list("CODE");
+const shell = list("SHELL");
+for (const file of code) ok(existsSync(path.join(pub, "assets", file)), `service worker lists ${file}, which is not in public/assets/`);
+for (const url of shell) ok(existsSync(path.join(pub, url === "/" ? "index.html" : url)), `service worker lists ${url}, which is not in public/`);
+for (const file of files) ok(code.includes("app/" + rel(file)), `service worker does not save app/${rel(file)} for offline use`);
+ok(code.includes("styles.css"), "service worker saves the stylesheet");
+ok(new Set(code).size === code.length && new Set(shell).size === shell.length, "service worker lists nothing twice");
+ok(/^const BUILD = "dev";$/m.test(sw), "service worker carries a build tag for the build to fill in");
+const precache = shell.concat(code);
 
 /* ---------- privacy: the browser never talks to X's API, and the CSP agrees ---------- */
 

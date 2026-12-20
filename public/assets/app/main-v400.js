@@ -166,7 +166,7 @@ function updateChips() {
 
 function updatePulse() {
   const set = (sel, text) => $$(sel).forEach((el) => (el.textContent = text));
-  set(".pulse-version", `v${VERSION}`);
+  set(".pulse-version", buildId() ? `v${VERSION} (${buildId().split("-").pop()})` : `v${VERSION}`);
   set(".pulse-cache", `xray-v${VERSION}`);
   set(".pulse-camera", state.cameraPerm);
   set(".pulse-awake", !wakeSupported() ? "not available here" : awake() ? "held while the room is open" : "not held");
@@ -1275,7 +1275,7 @@ function bindKeys() {
 
 /* ---------- links into the app ---------- */
 
-const LINK_KEYS = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr", "scene", "x", "reason"];
+const LINK_KEYS = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr", "scene", "x", "reason", "fresh"];
 
 async function applyDeepLinks() {
   let params;
@@ -1368,6 +1368,45 @@ async function applyDeepLinks() {
   return acted;
 }
 
+/* ---------- offline shell and new releases ---------- */
+
+const RELEASE_CHECK_MS = 15 * 60 * 1000;
+
+/** The release this page was built as, or "" when the files are served straight from public/. */
+function buildId() {
+  const id = document.querySelector('meta[name="xray-build"]')?.content || "";
+  return /^[\w.-]+$/.test(id) && id !== "dev" ? id : "";
+}
+
+function startOfflineShell() {
+  if (!("serviceWorker" in navigator)) return;
+  const id = buildId();
+  let registration = null;
+  let asked = Date.now();
+  navigator.serviceWorker
+    .register(id ? `/sw.js?v=${id}` : "/sw.js")
+    .then((reg) => {
+      registration = reg;
+    })
+    .catch(() => {});
+  // A page left open for days would otherwise never hear about a release. Look when it comes back into view.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !registration || Date.now() - asked < RELEASE_CHECK_MS) return;
+    asked = Date.now();
+    registration.update().catch(() => {});
+  });
+  // When a new worker takes over, ask which release it belongs to. If it is not
+  // this page's, a newer X-Ray has shipped while this one was open.
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    navigator.serviceWorker.controller?.postMessage("xray-build");
+  });
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const theirs = event.data && event.data.xrayBuild;
+    if (!id || typeof theirs !== "string" || theirs === id || theirs === "dev") return;
+    toast("A newer X-Ray is ready.", { action: "Reload", duration: 12000, onAction: () => location.reload() });
+  });
+}
+
 /* ---------- start ---------- */
 
 async function init() {
@@ -1449,9 +1488,11 @@ async function init() {
     })
     .catch(() => {});
 
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  }
+  // This page loaded its own code, so a later release is free to ask for one reload again.
+  try {
+    sessionStorage.removeItem("xray-recovered");
+  } catch (_) {}
+  startOfflineShell();
 
   // Tell returning visitors what changed, once. New visitors go straight to the room.
   if (!state.settings.seenWhatsNew410) {

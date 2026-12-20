@@ -10,6 +10,8 @@
  *
  * Pages are served with the same security headers as production (public/_headers),
  * so anything the Content-Security-Policy would block in production is blocked here too.
+ * public/ is served uncached so edits show up on reload. The built site in dist/
+ * is served with its real caching headers.
  * With --signal, Shared Reality rooms can be tried between two local browser windows
  * without touching the public signaling service.
  *
@@ -42,25 +44,40 @@ const TYPES = {
   ".xml": "application/xml; charset=utf-8",
 };
 
-/** The headers listed under the catch-all rule in public/_headers. */
-export async function siteHeaders(dir = path.join(root, "public")) {
-  const out = {};
+/** The rules in a site folder's _headers file, in order. */
+export async function headerRules(dir = path.join(root, "public")) {
   let text = "";
   try {
     text = await readFile(path.join(dir, "_headers"), "utf8");
   } catch (_) {
-    return out;
+    return [];
   }
-  let inAll = false;
+  const rules = [];
+  let rule = null;
   for (const line of text.split(/\r?\n/)) {
-    if (!line.trim()) continue;
+    if (!line.trim() || line.trim().startsWith("#")) continue;
     if (!/^\s/.test(line)) {
-      inAll = line.trim() === "/*";
+      const pattern = line.trim();
+      const source = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+      rule = { pattern, match: new RegExp(`^${source}$`), headers: [] };
+      rules.push(rule);
       continue;
     }
-    if (!inAll) continue;
     const i = line.indexOf(":");
-    if (i > 0) out[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+    if (rule && i > 0) rule.headers.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]);
+  }
+  return rules;
+}
+
+/**
+ * The headers a path is served with. As on Cloudflare Pages, every matching rule
+ * applies, and a header set by two of them gets both values joined by a comma.
+ */
+export function headersFor(rules, pathname) {
+  const out = {};
+  for (const rule of rules) {
+    if (!rule.match.test(pathname)) continue;
+    for (const [name, value] of rule.headers) out[name] = name in out ? `${out[name]}, ${value}` : value;
   }
   return out;
 }
@@ -128,9 +145,17 @@ async function serveLive(req, res, url, live) {
   res.end(req.method === "HEAD" ? undefined : Buffer.from(await out.arrayBuffer()));
 }
 
-export async function createServer({ signal = false, dist = false, mockX = false, env: liveEnv = null } = {}) {
-  const pub = path.join(root, dist ? "dist" : "public");
-  const headers = await siteHeaders(pub);
+export async function createServer({ signal = false, dist = false, site = "", mockX = false, env: liveEnv = null } = {}) {
+  // `site` serves a built copy from anywhere, the way --dist serves dist/.
+  if (site) dist = true;
+  const pub = site ? path.resolve(site) : path.join(root, dist ? "dist" : "public");
+  const rules = await headerRules(pub);
+  // What production adds to a file, given its path. Source files are never cached, so edits show.
+  const headersOf = (pathname) => {
+    const out = headersFor(rules, pathname);
+    if (!dist || !out["Cache-Control"]) out["Cache-Control"] = dist ? "public, max-age=0, must-revalidate" : "no-store";
+    return out;
+  };
   let worker = null;
   let env = null;
   if (signal) {
@@ -197,7 +222,7 @@ export async function createServer({ signal = false, dist = false, mockX = false
         // Like production: a missing path gets the site's 404 page.
         const missing = await readFile(path.join(pub, "404.html")).catch(() => null);
         res
-          .writeHead(404, { ...headers, "Content-Type": missing ? TYPES[".html"] : "text/plain", "Cache-Control": "no-store" })
+          .writeHead(404, { ...headersOf("/404.html"), "Content-Type": missing ? TYPES[".html"] : "text/plain", "Cache-Control": "no-store" })
           .end(missing || "Not found");
         return;
       }
@@ -208,7 +233,7 @@ export async function createServer({ signal = false, dist = false, mockX = false
           data.toString("utf8").replace("<head>", '<head>\n  <meta name="xray-signal" content="/__signal" />'),
         );
       }
-      res.writeHead(200, { ...headers, "Content-Type": type, "Cache-Control": "no-store" });
+      res.writeHead(200, { "Content-Type": type, ...headersOf(url.pathname) });
       res.end(req.method === "HEAD" ? undefined : data);
     } catch (err) {
       res.writeHead(500, { "Content-Type": "text/plain" }).end("Server error");
