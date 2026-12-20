@@ -10,6 +10,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { inflateSync } from "node:zlib";
 
 const CANDIDATES = [
   process.env.CHROME_BIN,
@@ -55,6 +56,61 @@ export async function writeDaylightClip(file, { width = 640, height = 480, frame
   }
   await writeFile(file, Buffer.concat(chunks));
   return file;
+}
+
+/** Decode a PNG screenshot into brightness values (0 to 255), one per pixel. */
+export function pngLuma(png) {
+  let at = 8;
+  let width = 0;
+  let height = 0;
+  let channels = 0;
+  const data = [];
+  while (at < png.length) {
+    const size = png.readUInt32BE(at);
+    const type = png.toString("latin1", at + 4, at + 8);
+    const body = png.subarray(at + 8, at + 8 + size);
+    if (type === "IHDR") {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      const kind = body[9];
+      if (body[8] !== 8 || (kind !== 2 && kind !== 6) || body[12] !== 0) throw new Error("Unexpected screenshot format.");
+      channels = kind === 6 ? 4 : 3;
+    } else if (type === "IDAT") {
+      data.push(body);
+    }
+    at += size + 12;
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * channels;
+  const luma = new Uint8Array(width * height);
+  let prev = new Uint8Array(stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const line = Uint8Array.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+    for (let i = 0; i < stride; i++) {
+      const a = i >= channels ? line[i - channels] : 0;
+      const b = prev[i];
+      const c = i >= channels ? prev[i - channels] : 0;
+      let add = 0;
+      if (filter === 1) add = a;
+      else if (filter === 2) add = b;
+      else if (filter === 3) add = (a + b) >> 1;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        add = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
+      line[i] = (line[i] + add) & 255;
+    }
+    for (let x = 0; x < width; x++) {
+      const i = x * channels;
+      luma[y * width + x] = Math.round(0.2126 * line[i] + 0.7152 * line[i + 1] + 0.0722 * line[i + 2]);
+    }
+    prev = line;
+  }
+  return { width, height, luma };
 }
 
 export async function launch({ width = 390, height = 844, scale = 2, cameraClip = "", chrome = findChrome() } = {}) {
@@ -214,6 +270,15 @@ export async function launch({ width = 390, height = 844, scale = 2, cameraClip 
           await sleep(16);
         }
         await cmd("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      },
+      /** Brightness of every pixel inside an element, as drawn on screen right now. */
+      async lumaOf(selector) {
+        const box = await evaluate(
+          `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; const r = el.getBoundingClientRect(); return { x: r.left, y: r.top, width: r.width, height: r.height }; })()`,
+        );
+        if (!box || box.width < 2 || box.height < 2) throw new Error(`nothing drawn for ${selector}`);
+        const { data } = await cmd("Page.captureScreenshot", { format: "png", clip: { ...box, scale: 1 } });
+        return pngLuma(Buffer.from(data, "base64"));
       },
       async screenshot(file) {
         const { data } = await cmd("Page.captureScreenshot", { format: "png" });
