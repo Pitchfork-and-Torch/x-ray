@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+/**
+ * Checks that the app hangs together without opening a browser:
+ * every import resolves, the page has every element the code reaches for,
+ * the offline cache lists every module, and nothing talks to X.
+ */
+import path from "node:path";
+import { existsSync } from "node:fs";
+import { readFile, readdir } from "node:fs/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const pub = path.join(root, "public");
+const appDir = path.join(pub, "assets/app");
+
+const fails = [];
+function ok(cond, name) {
+  if (!cond) fails.push(name);
+}
+
+async function walk(dir) {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await walk(full)));
+    else if (entry.name.endsWith(".js")) out.push(full);
+  }
+  return out;
+}
+
+const rel = (file) => path.relative(appDir, file).split(path.sep).join("/");
+const files = await walk(appDir);
+const source = new Map();
+for (const file of files) source.set(file, await readFile(file, "utf8"));
+
+/* ---------- imports and exports ---------- */
+
+function exportsOf(text) {
+  const names = new Set();
+  for (const m of text.matchAll(/^export\s+(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm)) {
+    names.add(m[1]);
+  }
+  for (const m of text.matchAll(/^export\s*\{([^}]*)\}/gm)) {
+    for (const part of m[1].split(",")) {
+      const name = part.trim().split(/\s+as\s+/).pop();
+      if (name) names.add(name);
+    }
+  }
+  if (/^export\s+default\b/m.test(text)) names.add("default");
+  return names;
+}
+
+function importsOf(text) {
+  const out = [];
+  // Statements only: a line that starts with `import`, up to its module string.
+  for (const m of text.matchAll(/^import\s+([^"';]*?)\s*from\s*["']([^"']+)["']/gm)) {
+    const clause = m[1];
+    const names = [];
+    const braces = clause.match(/\{([^}]*)\}/);
+    if (braces) {
+      for (const part of braces[1].split(",")) {
+        const name = part.trim().split(/\s+as\s+/)[0];
+        if (name) names.push(name);
+      }
+    }
+    if (/^[A-Za-z_$]/.test(clause.trim())) names.push("default");
+    out.push({ from: m[2], names });
+  }
+  for (const m of text.matchAll(/^import\s*["']([^"']+)["']/gm)) out.push({ from: m[1], names: [] });
+  for (const m of text.matchAll(/\bimport\(\s*["']([^"']+)["']\s*\)/g)) out.push({ from: m[1], names: [] });
+  return out;
+}
+
+const entry = path.join(appDir, "main-v400.js");
+ok(existsSync(entry), "entry module exists");
+const reached = new Set();
+const queue = [entry];
+while (queue.length) {
+  const file = queue.pop();
+  if (reached.has(file)) continue;
+  reached.add(file);
+  const text = source.get(file);
+  if (text == null) {
+    fails.push(`missing module ${rel(file)}`);
+    continue;
+  }
+  for (const imp of importsOf(text)) {
+    if (!imp.from.startsWith(".")) {
+      fails.push(`${rel(file)} imports "${imp.from}", which is not a local file`);
+      continue;
+    }
+    const target = path.resolve(path.dirname(file), imp.from.split("?")[0]);
+    const targetText = source.get(target);
+    if (targetText == null) {
+      fails.push(`${rel(file)} imports ${imp.from}, which does not exist`);
+      continue;
+    }
+    const have = exportsOf(targetText);
+    for (const name of imp.names) {
+      if (!have.has(name)) fails.push(`${rel(file)} imports { ${name} } from ${imp.from}, which does not export it`);
+    }
+    queue.push(target);
+  }
+}
+for (const file of files) ok(reached.has(file), `${rel(file)} is never loaded`);
+
+/* ---------- the page has what the code reaches for ---------- */
+
+const html = await readFile(path.join(pub, "index.html"), "utf8");
+const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+const idSet = new Set(ids);
+ok(idSet.size === ids.length, `duplicate ids: ${ids.filter((id, i) => ids.indexOf(id) !== i).join(", ")}`);
+
+// Ids the code builds itself (a rename field, for example) count as present.
+const madeInCode = new Set();
+for (const text of source.values()) for (const m of text.matchAll(/\sid="([\w-]+)"/g)) madeInCode.add(m[1]);
+const hasId = (id) => idSet.has(id) || madeInCode.has(id);
+
+for (const [file, text] of source) {
+  const wanted = new Set();
+  for (const m of text.matchAll(/getElementById\(\s*"([\w-]+)"\s*\)/g)) wanted.add(m[1]);
+  for (const m of text.matchAll(/\bel\(\s*"([\w-]+)"\s*\)/g)) wanted.add(m[1]);
+  for (const m of text.matchAll(/\$\$?\(\s*"#([\w-]+)"\s*\)/g)) wanted.add(m[1]);
+  for (const m of text.matchAll(/openSheet\(\s*"([\w-]+)"/g)) wanted.add(m[1]);
+  for (const id of wanted) ok(hasId(id), `${rel(file)} looks for #${id}, which is not in index.html`);
+}
+
+for (const m of html.matchAll(/aria-(?:labelledby|controls|describedby)="([^"]+)"/g)) {
+  for (const id of m[1].split(/\s+/)) ok(idSet.has(id), `aria reference to missing #${id}`);
+}
+for (const m of html.matchAll(/<label[^>]*\sfor="([^"]+)"/g)) ok(idSet.has(m[1]), `label for missing #${m[1]}`);
+ok(/<script type="module" src="\/assets\/app\/main-v400\.js\?v=[\d.]+"/.test(html), "page loads the entry module");
+ok(!/<script(?![^>]*type="(?:module|application\/ld\+json)")[^>]*src="\/assets\/app/.test(html), "no classic app scripts");
+
+/* ---------- offline cache ---------- */
+
+const sw = await readFile(path.join(pub, "sw.js"), "utf8");
+const listMatch = sw.match(/const PRECACHE = \[([\s\S]*?)\];/);
+ok(!!listMatch, "service worker has a precache list");
+const precache = listMatch ? [...listMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+const precachePaths = new Set(precache.map((url) => url.split("?")[0]));
+for (const url of precache) {
+  const clean = url.split("?")[0];
+  const file = path.join(pub, clean === "/" ? "index.html" : clean);
+  ok(existsSync(file), `precache lists ${url}, which is not in public/`);
+}
+for (const file of files) {
+  ok(precachePaths.has("/assets/app/" + rel(file)), `precache is missing /assets/app/${rel(file)}`);
+}
+ok(precachePaths.has("/assets/styles.css"), "precache has the stylesheet");
+ok(new Set(precache).size === precache.length, "precache has no duplicates");
+
+// The page and the cache must ask for the same stylesheet and entry URLs, query and all.
+for (const m of html.matchAll(/(?:href|src)="(\/assets\/(?:styles\.css|app\/main-v400\.js)\?v=[\d.]+)"/g)) {
+  ok(precache.includes(m[1]), `precache does not have ${m[1]} exactly as the page asks for it`);
+}
+
+/* ---------- privacy: nothing here talks to X, and the CSP agrees ---------- */
+
+const bannedHosts = /api\.x\.com|api\.twitter\.com|twitter\.com\/i\/api|syndication\.twitter|cdn\.syndication|publish\.twitter/i;
+for (const [file, text] of source) {
+  ok(!bannedHosts.test(text), `${rel(file)} mentions an X API host`);
+  for (const m of text.matchAll(/\bfetch\(\s*([^,)]+)/g)) {
+    const arg = m[1].trim();
+    const fine =
+      rel(file) === "webrtc-room.js" || // signaling: SDP and ICE only
+      (rel(file) === "insights.js" && /XAI|api\.x\.ai|url|endpoint/i.test(arg)); // optional, user's own key
+    ok(fine, `${rel(file)} calls fetch(${arg})`);
+  }
+  ok(!/XMLHttpRequest|sendBeacon|new WebSocket|EventSource\(/.test(text), `${rel(file)} opens another network channel`);
+}
+
+const headers = await readFile(path.join(pub, "_headers"), "utf8");
+const csp = (headers.match(/Content-Security-Policy:\s*(.+)/) || [])[1] || "";
+const directive = (name) => (csp.split(";").map((d) => d.trim()).find((d) => d.startsWith(name + " ")) || "").split(/\s+/).slice(1);
+ok(directive("default-src").join() === "'self'", "CSP default-src is self only");
+ok(directive("img-src").every((s) => ["'self'", "data:", "blob:"].includes(s)), "CSP img-src stays on device");
+ok(directive("media-src").every((s) => ["'self'", "blob:"].includes(s)), "CSP media-src stays on device");
+ok(directive("object-src").join() === "'none'", "CSP blocks plugins");
+const connect = directive("connect-src");
+ok(connect.length > 0 && connect.every((s) => s === "'self'" || /^https:\/\/([\w*-]+\.)*(x\.ai|jonbailey\.xyz|cloudflareinsights\.com)$/.test(s)), `CSP connect-src is limited (${connect.join(" ")})`);
+ok(!connect.some((s) => /(^|\.)x\.com$|twitter/.test(s)), "CSP does not allow X hosts");
+
+/* ---------- the page and the string pack say the same thing ---------- */
+
+const { I18N } = await import(pathToFileURL(path.join(appDir, "i18n.js")).href);
+for (const m of html.matchAll(/data-i18n="([\w-]+)"[^>]*>([^<]*)</g)) {
+  const want = I18N.en[m[1]];
+  const have = m[2].replace(/\s+/g, " ").trim();
+  ok(want != null, `string pack has no "${m[1]}"`);
+  if (want != null && have) ok(want === have, `"${m[1]}" reads differently in index.html and i18n.js`);
+}
+for (const m of html.matchAll(/data-i18n-(?:aria|placeholder)="([\w-]+)"/g)) {
+  ok(I18N.en[m[1]] != null, `string pack has no "${m[1]}"`);
+}
+
+/* ---------- public copy ---------- */
+
+const manifest = JSON.parse(await readFile(path.join(pub, "manifest.webmanifest"), "utf8"));
+ok(manifest.name === "X-Ray" && manifest.display === "standalone", "manifest basics");
+for (const icon of manifest.icons || []) ok(existsSync(path.join(pub, icon.src)), `manifest icon ${icon.src}`);
+for (const shortcut of manifest.shortcuts || []) {
+  ok(typeof shortcut.name === "string" && shortcut.url.startsWith("/"), `manifest shortcut ${shortcut.name}`);
+}
+
+const copy = {
+  "index.html": html,
+  "llms.txt": await readFile(path.join(pub, "llms.txt"), "utf8"),
+  "manifest.webmanifest": JSON.stringify(manifest),
+  "assets/app/i18n.js": source.get(path.join(appDir, "i18n.js")) || "",
+};
+for (const [name, text] of Object.entries(copy)) {
+  const odd = text.match(/[^\x09\x0A\x0D\x20-\x7E]/);
+  ok(!odd, `${name} has a non-ASCII character (${odd ? JSON.stringify(odd[0]) : ""})`);
+}
+
+if (fails.length) {
+  console.error("FAIL\n - " + fails.join("\n - "));
+  process.exit(1);
+}
+console.log(`APP SHELL OK (${reached.size} modules, ${idSet.size} ids, ${precache.length} cached files)`);
