@@ -5,7 +5,18 @@ import { fileURLToPath } from "node:url";
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const mod = await import(pathToFileURL(path.join(root, "public/assets/app/places.js")).href);
-const { serializePlace, restorePlace, evictPlaces, migrationPlan, layoutFromPlace, PLACE_CAP } = mod;
+const {
+  serializePlace,
+  restorePlace,
+  evictPlaces,
+  migrationPlan,
+  layoutFromPlace,
+  findPlaceByName,
+  placeSummary,
+  anchorForPlace,
+  originForSave,
+  PLACE_CAP,
+} = mod;
 
 const fails = [];
 function ok(cond, name) {
@@ -53,6 +64,35 @@ ok(!kept.some((p) => p.updated < 5), "oldest dropped");
 
 const gallery = [{ id: "still-1", kind: "still", dataUrl: "data:image/png;base64,aaa" }];
 ok(gallery.length === 1 && gallery[0].kind === "still", "gallery fixture untouched");
+
+// Names: one place per name, whatever the capitals or stray spaces.
+const named = [{ id: "a", name: "Desk" }, { id: "b", name: "Street" }];
+ok(findPlaceByName(named, "desk")?.id === "a", "name match ignores case");
+ok(findPlaceByName(named, "  STREET ")?.id === "b", "name match ignores spaces");
+ok(findPlaceByName(named, "Kitchen") === null, "no match");
+ok(findPlaceByName(named, "") === null && findPlaceByName(null, "Desk") === null, "empty inputs");
+
+const summary = placeSummary({
+  cards: [{ pinned: true }, { source: "note" }, { pinned: false }, {}],
+});
+ok(summary.pins === 2 && summary.stream === 2 && summary.total === 4, "summary counts");
+ok(placeSummary(null).total === 0, "summary of nothing");
+
+// Saving with a compass stores a compass heading; without one, the raw sensor heading.
+const withCompass = originForSave(350, 4, 30);
+ok(withCompass.absolute === true && withCompass.yaw0 === 20 && withCompass.pitch0 === 4, "compass origin wraps");
+const without = originForSave(350, 4, null);
+ok(without.absolute === false && without.yaw0 === 350, "sensor origin");
+
+// Opening: with a compass the room faces the way it was saved, even if the
+// sensor's own zero has moved since. Without one it faces where the phone points.
+const saved = { origin: originForSave(100, 0, 30) };
+const reopened = anchorForPlace(saved, 5, -50);
+ok(reopened.exact === true && reopened.heading === 180, "compass reopen");
+const blind = anchorForPlace(saved, 5, null);
+ok(blind.exact === false && blind.heading === 5, "reopen without a compass");
+const legacy = anchorForPlace({ origin: { yaw0: 77, pitch0: 0 } }, 5, -50);
+ok(legacy.exact === false && legacy.heading === 5, "older places have no compass heading");
 
 if (fails.length) {
   console.error("FAIL", fails.join(", "));
