@@ -74,7 +74,13 @@ const outside = {
 
 const guest = await listen({});
 const signedIn = await listen({ mockX: true });
-const browser = await launch({ cameraClip: await writeDaylightClip(path.join(tmp, "daylight.y4m")) });
+const browser = await launch({ cameraClip: await writeDaylightClip(path.join(tmp, "daylight.y4m")) }).catch(async (err) => {
+  await guest.stop();
+  await signedIn.stop();
+  await rm(tmp, { recursive: true, force: true });
+  console.error("FAIL\n - " + err.message);
+  process.exit(1);
+});
 
 const shot = async (page, name) => {
   if (shots) await page.screenshot(path.join(shots, name + ".png"));

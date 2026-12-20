@@ -28,6 +28,9 @@ export function findChrome() {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const START_WAIT_MS = 30000;
+const START_TRIES = 3;
+
 /**
  * Write a short clip for Chrome's stand-in camera: a bright, grainy, pale
  * surface with a soft glare, like a concrete path in full sun. Y4M is plain
@@ -115,11 +118,9 @@ export function pngLuma(png) {
 
 export async function launch({ width = 390, height = 844, scale = 2, cameraClip = "", chrome = findChrome() } = {}) {
   if (!chrome) throw new Error("Chrome was not found. Set CHROME_BIN to its path.");
-  const profile = await mkdtemp(path.join(os.tmpdir(), "xray-chrome-"));
-  const args = [
+  const flags = [
     "--headless=new",
     "--remote-debugging-port=0",
-    `--user-data-dir=${profile}`,
     "--no-first-run",
     "--no-default-browser-check",
     "--no-sandbox",
@@ -129,24 +130,41 @@ export async function launch({ width = 390, height = 844, scale = 2, cameraClip 
     "--use-fake-ui-for-media-stream",
     "--use-fake-device-for-media-stream",
     `--window-size=${width},${height}`,
-    "about:blank",
   ];
-  if (cameraClip) args.splice(-1, 0, `--use-file-for-fake-video-capture=${cameraClip}`);
-  const child = spawn(chrome, args, { stdio: "ignore" });
+  if (cameraClip) flags.push(`--use-file-for-fake-video-capture=${cameraClip}`);
 
-  const portFile = path.join(profile, "DevToolsActivePort");
-  let endpoint = "";
-  for (let i = 0; i < 100 && !endpoint; i++) {
-    await sleep(100);
-    try {
-      const [port, wsPath] = (await readFile(portFile, "utf8")).trim().split("\n");
-      if (port && wsPath) endpoint = `ws://127.0.0.1:${port}${wsPath}`;
-    } catch (_) {}
+  /** Start Chrome and wait for it to say where it is listening. Returns null if it does not. */
+  async function start() {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "xray-chrome-"));
+    const proc = spawn(chrome, [...flags, `--user-data-dir=${dir}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    let gone = false;
+    let said = "";
+    proc.once("exit", () => (gone = true));
+    proc.once("error", () => (gone = true));
+    proc.stderr.on("data", (chunk) => (said = (said + chunk).slice(-600)));
+    const portFile = path.join(dir, "DevToolsActivePort");
+    const end = Date.now() + START_WAIT_MS;
+    while (!gone && Date.now() < end) {
+      await sleep(100);
+      try {
+        const [port, wsPath] = (await readFile(portFile, "utf8")).trim().split("\n");
+        if (port && wsPath) return { proc, dir, endpoint: `ws://127.0.0.1:${port}${wsPath}` };
+      } catch (_) {}
+    }
+    proc.kill("SIGKILL");
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+    return { failed: gone ? `it exited: ${said.trim().split("\n").pop() || "no message"}` : `no answer in ${START_WAIT_MS / 1000} seconds` };
   }
-  if (!endpoint) {
-    child.kill("SIGKILL");
-    throw new Error("Chrome did not start.");
+
+  // A busy machine can take a long while over Chrome's first start, or lose it outright. Try again before giving up.
+  let started = null;
+  const why = [];
+  for (let attempt = 0; attempt < START_TRIES && !(started && started.endpoint); attempt++) {
+    started = await start();
+    if (started.failed) why.push(started.failed);
   }
+  if (!started.endpoint) throw new Error(`Chrome did not start (${why.join("; ")}).`);
+  const { proc: child, dir: profile, endpoint } = started;
 
   const ws = new WebSocket(endpoint);
   await new Promise((resolve, reject) => {
