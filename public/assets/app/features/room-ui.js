@@ -1,6 +1,6 @@
 /**
  * Shared Reality: pair two browsers and see each other's pins.
- * Only small JSON messages travel: pin positions, handle labels, reactions.
+ * Only small JSON messages travel: pin positions, handle labels, short pin text, reactions.
  * Every message in and out passes the allow-list in share-protocol.js.
  */
 import { state, saveSettings } from "../state.js";

@@ -1,8 +1,9 @@
 # X-Ray
 > Spatial posts over live camera, on this device. Privacy-first mixed reality for phone, tablet, and desktop.
 
-- Version: 4.0.3
+- Version: 4.1.0
 - Codename: Grounded Reality
+- Release: Steady Horizon
 - Live: https://x-ray.jonbailey.xyz/
 - Signaling: https://xray-signal.jonbailey.xyz/
 - Original experimental app: https://x-ray.grok.me/
@@ -15,19 +16,20 @@
 Your posts. Your room. On this device. Import a file you already have, lock cards in the room, and keep places on this phone. Camera frames are not uploaded. This host does not fetch X.
 
 ## What it does
-- Place Memory: named rooms stored on this device (orientation-relative pins, not a 3D scan)
-- Feed Bay: import JSON, NDJSON, markdown, or an X archive file you already have
-- Anchored Reality: device orientation locks cards in physical space (graceful scroll/pointer fallback)
+- Place Memory: named rooms stored on this device (orientation-relative pins, not a 3D scan). New pins save as you make them
+- Feed Bay: import JSON, NDJSON, markdown notes, or an X archive file you already have. Shows a preview before importing
+- World lock: device orientation holds cards and pins in place as you turn. Without sensors, drag or use the arrow keys
 - Live camera passthrough with glass post cards at near / mid / far depth
-- Demo Reality ambient mode when camera is denied or for a quick try
-- Re-anchor writes the new origin into the active place
-- Walk-safe chrome hides controls while scrolling
-- Handle labels (Vectors) and Shared Reality anchors over a data channel (no camera share)
+- Four painted demo scenes that work offline, for when the camera is denied or for a quick try
+- Card glass adapts to the room behind it so text stays readable over bright or busy backgrounds
+- Re-anchor brings the feed back in front of you and writes the new origin into the active place
+- Walk-safe dock: large touch targets, controls tuck away while scrolling
+- Handle labels (Vectors) and Shared Reality pins over a data channel, with QR invites (no camera share)
 - On-device insight bubbles; optional client-side xAI key for richer insights
 - Local gallery in IndexedDB (stills + Moments); download / Web Share API
-- Ambient lighting tint from camera average color
+- A three-step first-run tour, replayable from Settings
 - i18n: EN (locale fan-out paused)
-- PWA manifest + service worker for installable shell
+- PWA manifest + service worker; installed copies work offline
 
 ## What it does not do
 - Does not fetch X or any live social API
@@ -39,7 +41,7 @@ Your posts. Your room. On this device. Import a file you already have, lock card
 - Camera streams via getUserMedia stay in the tab
 - Motion sensors processed on-device only
 - Captures stored only in IndexedDB / download
-- Shared Reality can exchange SDP, ICE, presence, handle labels, and small anchor JSON or reactions while a room is active
+- While a Shared Reality room is connected, the two devices exchange pin positions, handle labels, up to 180 characters of each pin's text, and reactions
 - Anchors sync only while the data channel is up. NAT may block rooms. No TURN server
 - Signaling worker stores SDP and ICE only, TTL 2 hours; never stores video or post bodies
 - Optional Enrich sends post text to api.x.ai only if you paste a key and tap Enrich
@@ -56,6 +58,7 @@ Your posts. Your room. On this device. Import a file you already have, lock card
 - `/?places=1` - open Places
 - `/?feed=owned` - show the imported feed
 - `/?import=1` - open Feed Bay
+- `/?scene=studio|neon|dusk|day` - pick the demo scene
 
 ## FAQ
 Q: Does video leave my phone?

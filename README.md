@@ -1,6 +1,6 @@
-# X-Ray 4.0.3 - Grounded Reality
+# X-Ray 4.1.0 - Grounded Reality
 
-![X-Ray 4.0.3. Room messages keep only the fields that type uses.](docs/infographic.png)
+![The X-Ray demo room: a feed of glass cards hanging in a painted studio, with two pinned cards on the walls.](docs/room.jpg)
 
 **Your posts. Your room. On this device.**
 
@@ -11,7 +11,22 @@ Spatial posts over live camera, on this device. Import a feed you already have, 
 - **Original experimental app:** https://x-ray.grok.me/
 - **Concept:** [@suddenlyjon](https://x.com/suddenlyjon)
 - **License:** MIT
-- **Version:** 4.0.3 (`VERSION` + [CHANGELOG.md](./CHANGELOG.md))
+- **Version:** 4.1.0 (`VERSION` + [CHANGELOG.md](./CHANGELOG.md))
+
+## What's new in 4.1.0
+
+Steady Horizon. The room holds still, reads clearly, and is easier to use with one thumb.
+
+- Cards and pins hold their place as you turn, and the view settles exactly where you stop.
+- Card glass adapts to what is behind it, so text stays readable over a bright window or a busy street.
+- Four painted demo scenes work offline. The landing page shows a small live room.
+- Walk-safe dock with full-size touch targets, a three-step first-run tour, and Undo on every delete.
+- Feed Bay previews an import before it happens and reads more file shapes.
+- Place Memory saves new pins as you make them. Places can be renamed.
+- Shared Reality shows each pairing step and offers a QR invite. The field allow-list is unchanged apart from one `pinned` flag.
+- Installed copies run fully offline.
+
+Camera frames and captures still never leave the device. This host still does not fetch X. Full notes in [CHANGELOG.md](./CHANGELOG.md).
 
 ## What's new in 4.0.3
 
@@ -78,19 +93,31 @@ This site does **not** upload:
 
 What can leave the browser:
 
-- Shared Reality: SDP, ICE, presence, handle labels, and small v4 anchor JSON or reactions while a room is active (never video). Anchors sync only while the data channel is up. NAT may block rooms. No TURN server.
+- Shared Reality: SDP and ICE to set up the connection. While a room is connected, pin positions, handle labels, up to 180 characters of each pin's text, and reactions go to the other device (never video). Anchors sync only while the data channel is up. NAT may block rooms. No TURN server.
 - Optional Enrich: post text to `api.x.ai` only if you paste a key and tap Enrich
 - Visit counts on `hits.jonbailey.xyz` (page loads, not camera)
 
 No accounts. No TURN daemon. Signaling stores SDP and ICE only (2 hour TTL).
 
+Every Shared Reality message passes an allow-list that keeps only the fields its type uses. The [room fields card](docs/infographic.png) lists them; since 4.1.0 a shared card may also carry a `pinned` flag.
+
 ## Quick start
 
-Open `public/index.html` over **HTTPS** (camera and sensors need a secure context), or:
+Nothing to install or build. With Node 20 or later:
 
 ```powershell
-npx --yes serve public
+node .\scripts\serve.mjs
 ```
+
+Then open http://127.0.0.1:8788/. The preview server sends the same headers as production, including the Content Security Policy. Camera and motion sensors need a secure context: `localhost` counts, and a phone on your network needs HTTPS.
+
+To try Shared Reality between two tabs or two browsers on one machine without deploying anything:
+
+```powershell
+node .\scripts\serve.mjs --signal
+```
+
+That runs the signaling worker in memory next to the site.
 
 Deploy Pages:
 
@@ -114,14 +141,19 @@ From the repository root:
 
 ```powershell
 node .\scripts\test_version_lockstep.js
+node .\scripts\test_app_shell.mjs
+node .\scripts\test_pose.mjs
+node .\scripts\test_room_view.mjs
+node .\scripts\test_legibility.mjs
 node .\scripts\test_share_protocol.mjs
-node .\scripts\test_owned_feed.mjs
-node .\scripts\test_places.mjs
 node .\scripts\test_webrtc_room.mjs
 node .\scripts\test_signal_worker.mjs
+node .\scripts\test_owned_feed.mjs
+node .\scripts\test_places.mjs
+node .\scripts\test_qr.mjs
 ```
 
-These check version lockstep, room-field parsing, feed import, places, room codes, and the signaling worker. They do not need a deploy.
+These check version lockstep, that the app's modules and page fit together and the offline cache is complete, sensor and projection maths, card contrast, room-field parsing, room codes, the signaling worker, feed import, places, and the QR encoder. They need no dependencies and no deploy.
 
 ## Deep links
 
@@ -137,6 +169,7 @@ These check version lockstep, room-field parsing, feed import, places, room code
 | `/?places=1` | Open Places |
 | `/?feed=owned` | Show the imported feed |
 | `/?import=1` | Open Feed Bay |
+| `/?scene=studio` | Pick the demo scene: `studio`, `neon`, `dusk`, or `day` |
 
 ## Architecture
 
@@ -146,19 +179,22 @@ Static PWA (Cloudflare Pages), zero build:
 public/
   index.html
   assets/styles.css
-  assets/app/          # ES modules
-    main-v400.js       # current entry
-    places.js
-    owned-feed.js
-    share-protocol.js
-    sensors/           # orientation + fusion
-    render/            # CSS 3D depth stack
+  assets/app/            # ES modules
+    main-v400.js         # entry: wires the room together
+    sensors/             # orientation events -> smoothed view (yaw, pitch, roll)
+    render/              # projection, card and pin layout, demo scenes, contrast
+    features/            # Feed Bay, Place Memory, Shared Reality, captures
+    share-protocol.js    # allow-list for every Shared Reality message
+    webrtc-room.js       # data channel pairing
+    owned-feed.js        # feed file parsing, on device
+    places.js            # Place Memory storage
     ...
-  sw.js
-workers/signal/        # optional ephemeral WebRTC signaling
+  sw.js                  # offline cache
+scripts/                 # tests and the preview server
+workers/signal/          # optional ephemeral WebRTC signaling
 ```
 
-World lock uses CSS 3D transforms driven by sensor fusion (not Three.js). Sensors denied -> enhanced scroll/pointer parallax.
+World lock uses CSS transforms driven by the device orientation sensors (not Three.js). Without sensors, drag or use the arrow keys to look around.
 
 Public copy is EN-only while i18n fan-out is paused.
 
@@ -166,23 +202,27 @@ Public copy is EN-only while i18n fan-out is paused.
 
 | Feature | Notes |
 |---------|--------|
-| World lock | iOS requires a tap on **Enable world lock** |
+| World lock | iOS asks for motion access; the first tap into the room grants it, or tap **Turn on motion** |
 | Moments | Needs MediaRecorder; falls back to stills |
 | Shared Reality | WebRTC data channel + STUN. Anchors sync only while that channel is up. NAT may block rooms. No TURN server. |
-| Desktop | Pointer parallax; use a phone for true world lock |
+| Desktop | Drag to look, drag the feed to scroll; use a phone for true world lock |
 
 ## Keyboard (stage open)
 
 | Key | Action |
 |-----|--------|
-| Esc | Close sheet / exit stage |
+| Esc | Close sheet, deselect card, then exit the room |
+| Left / Right | Turn (when motion sensors are not driving the view) |
+| Enter | Select the focused card or pin |
 | R | Re-anchor (writes the active place) |
-| Space | Still capture (when focus on body) |
-| P | Pin the focused card |
+| Space | Still capture |
+| M | Record a Moment |
+| P | Pin or unpin the selected card |
 | L | Cycle Places |
 | N | Note |
 | F | Feed Bay |
-| I | Insight on the focused card |
+| S | Next demo scene |
+| I | Insight on the selected card |
 
 ## Credits
 

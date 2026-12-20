@@ -1,12 +1,12 @@
 /* X-Ray offline shell. Static files only: no camera data, captures, or feeds pass through here.
    Pages and app code are fetched fresh when the network answers, so a bad
    release cannot stick, and come from the cache when it does not. */
-const CACHE = "xray-v4.0.3";
+const CACHE = "xray-v4.1.0";
 const PRECACHE = [
   "/",
   "/index.html",
-  "/assets/styles.css?v=4.0.3",
-  "/assets/app/main-v400.js?v=4.0.3",
+  "/assets/styles.css?v=4.1.0",
+  "/assets/app/main-v400.js?v=4.1.0",
   "/assets/app/ambient.js",
   "/assets/app/audio-spatial.js",
   "/assets/app/camera.js",
@@ -44,7 +44,7 @@ const PRECACHE = [
   "/manifest.webmanifest",
   "/icon-192.png",
   "/icon-512.png",
-  "/apple-touch-icon.png?v=4.0.3",
+  "/apple-touch-icon.png?v=4.1.0",
   "/og.jpg",
 ];
 

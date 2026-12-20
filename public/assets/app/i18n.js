@@ -92,7 +92,7 @@ export const I18N = {
     lockOff: "LOCK OFF",
     whatsNew: "What's new",
     whatsNewBody:
-      "4.0.3 Grounded Reality. Muted text and the main button are easier to read. Feed Bay and Note fields have labels. Room messages still keep only the fields that type uses. This host does not fetch X. Camera frames stay on this device.",
+      "4.1.0 Grounded Reality. Steady Horizon: cards and pins hold still as you turn, text stays readable over bright rooms, and the feed waits at the screen edge when you look away. New: a short first-run tour, four painted demo scenes, Feed Bay previews, undo on deletes, and QR room invites. This host does not fetch X. Camera frames stay on this device.",
     onboardingTitle: "Your feed, your room",
     onboarding1t: "Look around",
     onboarding1: "Turn your phone, or drag on a computer. Cards stay where they are in the room.",

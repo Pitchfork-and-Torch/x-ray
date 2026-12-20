@@ -34,6 +34,20 @@ Cap 20 places. Oldest updated record is dropped. Deep links: `/?place=ID`, `/?pl
 
 Added: `/?feed=owned` `/?import=1`. `/?xr=1` only reveals plane hit-test when the browser supports it.
 
+## 4.1.0 addendum: Steady Horizon
+
+No change to the invariants above.
+
+- View: `sensors/fusion.js` turns orientation events into one view (`yaw`, `pitch`, `roll`, and a mode of `world`, `look`, or `static`). Readings pass a One Euro filter. When events stop, the view keeps easing to the last raw reading so it settles exactly. Everything drawn reads that one view.
+- Projection: demo scenes use a linear angle-to-pixel map; live camera uses a rectilinear lens map that assumes a typical phone camera (66 degrees across the long side), so pins sit still against the video. Pins are drawn at their stored direction with no parallax gain. Stream cards keep depth parallax by plane.
+- Legibility: `ambient.js` samples the backdrop a few times a second on the device and `render/legibility.js` picks the glass opacity that keeps body text at 9:1 and secondary text at 4.5:1 (WCAG 2 contrast). Samples are not kept.
+- Demo scenes are painted from code into a 360 degree canvas. No image files.
+- Shared Reality: `slimCard` may carry `pinned` (boolean, strictly typed). Allowed card keys are `az`, `body` (180 characters), `el`, `handle`, `id`, `pinned`, `plane`. Nothing else changed in the allow-list. The worker is untouched.
+- Place Memory: while a place is open, the working layout autosaves into it. Schema unchanged.
+- Feed Bay: parsing is more tolerant (bad NDJSON lines are skipped and counted, more markdown shapes, entity decoding). Still local. Schema unchanged.
+- Offline: the service worker precaches every module. Page and module requests are network-first with a cache fallback, so a new release is picked up on the next online visit.
+- Deep link added: `/?scene=studio|neon|dusk|day`.
+
 ## Out of scope
 
 Live X fetch, accounts, TURN, a bundler, React, a Three.js port, visual SLAM, locale fan-out, and deploying from this change unless asked.
