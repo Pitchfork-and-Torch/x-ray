@@ -26,7 +26,12 @@ export const state = {
     highContrast: false,
     worldLock: true,
     spatialAudio: false,
-    blend: 72,
+    // Card glass, as a percent from 10 (clear) to 85 (frosted).
+    glass: 40,
+    textShadow: true,
+    autoTint: false,
+    ghost: false,
+    keepAwake: true,
     handles: "",
     depthScale: 1,
     momentSeconds: 3,
@@ -37,6 +42,7 @@ export const state = {
     seenOnboarding400: false,
     seenWhatsNew410: false,
     seenCoach410: false,
+    seenWhatsNew420: false,
     followFeed: true,
     scene: "studio",
     feedSource: "demo",
@@ -103,7 +109,6 @@ export function loadSettings() {
         batterySaver: old.batterySaver ?? false,
         reducedMotion: old.reducedMotion ?? false,
         highContrast: old.highContrast ?? false,
-        blend: old.blend ?? 72,
         handles: old.handles || "",
       });
       saveSettings();

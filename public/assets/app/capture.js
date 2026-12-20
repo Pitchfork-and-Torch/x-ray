@@ -5,7 +5,7 @@
 import { state } from "./state.js";
 import { putCapture } from "./gallery-idb.js";
 import { backdrop, stageMetrics } from "./render/depth-stack.js";
-import { glassAlpha } from "./ambient.js";
+import { glassAlpha, textShadowStrength } from "./ambient.js";
 
 const FONT = `-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`;
 let busy = false;
@@ -61,7 +61,19 @@ function readCards(stage) {
     if (r.width < 2 || r.bottom < stageRect.top || r.top > stageRect.bottom) return;
     if (r.right < stageRect.left || r.left > stageRect.right) return;
     const pin = node.classList.contains("room-pin");
+    const head = node.querySelector(".post-head");
+    const body = node.querySelector(".post-body");
+    const bodyRect = body ? body.getBoundingClientRect() : null;
+    const tiles = [];
+    node.querySelectorAll(".media-item, .post-quote").forEach((tile) => {
+      const t = tile.getBoundingClientRect();
+      if (t.width > 2 && t.height > 2) tiles.push({ x: t.left - r.left, y: t.top - r.top, w: t.width, h: t.height });
+    });
     out.push({
+      headDy: head ? head.getBoundingClientRect().top - r.top : null,
+      bodyDy: bodyRect ? bodyRect.top - r.top : null,
+      bodyH: bodyRect ? bodyRect.height : 0,
+      tiles,
       x: r.left - stageRect.left,
       y: r.top - stageRect.top,
       w: r.width,
@@ -89,12 +101,18 @@ function drawCard(ctx, c, k) {
   const y = c.y * k;
   const w = c.w * k;
   const h = c.h * k;
-  const bright = document.documentElement.classList.contains("bright-scene");
+  const root = document.documentElement.classList;
+  const bright = root.contains("bright-scene");
+  // Ghost mode shows bare text, so a capture does too.
+  const bare = root.contains("ghost-mode") && !c.chip;
+  const edge = textShadowStrength();
   ctx.save();
   ctx.globalAlpha = c.opacity;
   roundRect(ctx, x, y, w, h, (c.chip ? 22 : 16) * s);
-  ctx.fillStyle = `rgba(12,14,18,${Math.min(0.97, glassAlpha() + (c.pin ? 0.08 : 0)).toFixed(3)})`;
-  ctx.fill();
+  if (!bare) {
+    ctx.fillStyle = `rgba(12,14,18,${Math.min(0.97, glassAlpha() + (c.pin ? 0.08 : 0)).toFixed(3)})`;
+    ctx.fill();
+  }
   ctx.lineWidth = Math.max(1, 1.2 * s);
   ctx.strokeStyle = c.focused
     ? "rgba(29,155,240,0.95)"
@@ -106,21 +124,35 @@ function drawCard(ctx, c, k) {
           ? "rgba(0,186,124,0.6)"
           : "rgba(255,255,255,0.16)";
   if (c.ghost) ctx.setLineDash([5 * s, 4 * s]);
-  ctx.stroke();
+  if (!bare || c.focused || c.pin) ctx.stroke();
   ctx.setLineDash([]);
   ctx.clip();
 
   const pad = (c.chip ? 8 : 14) * s;
   const av = (c.chip ? 24 : 34) * s;
+  const headTop = c.headDy != null && !c.chip ? y + c.headDy * k : y + pad;
+  for (const tile of c.tiles || []) {
+    roundRect(ctx, x + tile.x * k, y + tile.y * k, tile.w * k, tile.h * k, 12 * s);
+    ctx.fillStyle = "rgba(255,255,255,0.1)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.stroke();
+  }
+  if (edge > 0) {
+    // The same dark edge the page draws behind text, so captures match the screen.
+    ctx.shadowColor = `rgba(0,0,0,${(0.92 * edge).toFixed(3)})`;
+    ctx.shadowBlur = 5 * s;
+    ctx.shadowOffsetY = 1 * s;
+  }
   ctx.fillStyle = `hsl(${c.hue} 55% 42%)`;
   ctx.beginPath();
-  ctx.arc(x + pad + av / 2, y + pad + av / 2, av / 2, 0, Math.PI * 2);
+  ctx.arc(x + pad + av / 2, headTop + av / 2, av / 2, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = "#fff";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.font = `700 ${(c.chip ? 10 : 12) * s}px ${FONT}`;
-  ctx.fillText(c.initials.trim(), x + pad + av / 2, y + pad + av / 2 + 0.5 * s);
+  ctx.fillText(c.initials.trim(), x + pad + av / 2, headTop + av / 2 + 0.5 * s);
   ctx.textAlign = "left";
   ctx.textBaseline = "alphabetic";
 
@@ -133,16 +165,16 @@ function drawCard(ctx, c, k) {
   } else {
     ctx.fillStyle = "#e7e9ea";
     ctx.font = `700 ${14 * s}px ${FONT}`;
-    ctx.fillText(fitText(ctx, c.name, tw), tx, y + pad + 14 * s);
+    ctx.fillText(fitText(ctx, c.name, tw), tx, headTop + 14 * s);
     ctx.fillStyle = bright ? "#bec7d0" : "#8b98a5";
     ctx.font = `500 ${12.5 * s}px ${FONT}`;
-    ctx.fillText(fitText(ctx, c.handle, tw), tx, y + pad + 30 * s);
+    ctx.fillText(fitText(ctx, c.handle, tw), tx, headTop + 30 * s);
     ctx.fillStyle = "#e7e9ea";
     ctx.font = `400 ${(c.pin ? 13 : 15) * s}px ${FONT}`;
-    const top = y + pad + av + 22 * s;
     const lineH = (c.pin ? 18 : 21) * s;
-    const lines = Math.max(1, Math.floor((y + h - pad - top + lineH) / lineH));
-    wrapText(ctx, c.body, x + pad, top, w - pad * 2, lineH, Math.min(lines, c.pin ? 3 : 8));
+    const top = c.bodyDy != null ? y + c.bodyDy * k + lineH * 0.76 : headTop + av + 22 * s;
+    const room = c.bodyH ? Math.round((c.bodyH * k) / lineH) : Math.floor((y + h - pad - top + lineH) / lineH);
+    wrapText(ctx, c.body, x + pad, top, w - pad * 2, lineH, Math.max(1, Math.min(room, c.pin ? 12 : 14)));
   }
   ctx.restore();
 }

@@ -52,7 +52,7 @@ import {
   updateLockBadge,
 } from "./render/depth-stack.js";
 import { nextSceneId, sceneName } from "./render/scenes.js";
-import { refreshGlass, sampleAmbient } from "./ambient.js";
+import { sampleAmbient } from "./ambient.js";
 import { bindGestures } from "./gestures.js";
 import { disposeAudio, setSpatialAudioEnabled, updateSpatialAudio } from "./audio-spatial.js";
 import { enrichWithXai, localInsight } from "./insights.js";
@@ -75,6 +75,7 @@ import {
   persistActivePlace,
   refreshPlacesList,
 } from "./features/places-ui.js";
+import { bindGlass, closeGlassPanel, syncGlass, toggleGhost, toggleGlassPanel } from "./features/glass-ui.js";
 import { bindFeedBay, importedCount, openFeedBay, refreshFeedBay, setFeedSource, setFilter } from "./features/feed-ui.js";
 import {
   bindRoom,
@@ -246,13 +247,11 @@ function applyPrefs() {
     const el = document.getElementById(id);
     if (el) el.checked = !!on;
   }
-  const blend = $("#blendSlider");
-  if (blend) blend.value = String(s.blend || 72);
   const secs = $("#momentSeconds");
   if (secs) secs.value = Number(s.momentSeconds) === 5 ? "5" : "3";
   const xr = $("#btnXr");
   if (xr && (s.reducedMotion || s.batterySaver)) xr.hidden = true;
-  refreshGlass();
+  syncGlass();
   invalidate();
   updateLockBadge();
 }
@@ -641,6 +640,7 @@ function closeRoom() {
   disposeAudio();
   void endXr();
   stopCoach();
+  closeGlassPanel();
   selectCard("");
   closeSheets({ restore: false });
   const root = $("#arRoot");
@@ -1105,6 +1105,8 @@ function bindSettings() {
     document.getElementById(id)?.addEventListener("change", (e) => {
       const on = !!e.target.checked;
       state.settings[key] = on;
+      // Solid cards and no cards cannot both hold.
+      if (key === "highContrast" && on) state.settings.ghost = false;
       saveSettings();
       applyPrefs();
       if (key === "worldLock" || key === "reducedMotion") {
@@ -1126,11 +1128,6 @@ function bindSettings() {
       if (key === "walkSafe" && !on) $("#arStage")?.classList.remove("is-walking");
     });
   }
-  $("#blendSlider")?.addEventListener("input", (e) => {
-    state.settings.blend = Number(e.target.value) || 72;
-    refreshGlass();
-  });
-  $("#blendSlider")?.addEventListener("change", saveSettings);
   $("#momentSeconds")?.addEventListener("change", (e) => {
     state.settings.momentSeconds = Number(e.target.value) === 5 ? 5 : 3;
     saveSettings();
@@ -1168,6 +1165,7 @@ function bindKeys() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (sheetOpen()) closeSheets();
+      else if (closeGlassPanel()) $("#btnGlass")?.focus({ preventScroll: true });
       else if (state.focusId) selectCard("");
       else if (state.arOpen) closeRoom();
       return;
@@ -1189,6 +1187,8 @@ function bindKeys() {
     else if (key === "f") run(() => void openFeedBay());
     else if (key === "i") run(() => showInsight(cardNode(state.focusId)));
     else if (key === "s") run(cycleScene);
+    else if (key === "g") run(toggleGhost);
+    else if (key === "b") run(toggleGlassPanel);
     else if (key === "m") run(() => void takeMoment());
     else if (key === " " && !e.target.closest("button, a, .post-card, .room-pin")) run(() => void takeStill());
   });
@@ -1297,6 +1297,7 @@ async function init() {
     currentOrigin,
     anchorToPlace,
     baseLayout,
+    applyPrefs,
   });
 
   applyLocale(state);
@@ -1308,6 +1309,7 @@ async function init() {
   bindKeys();
   bindCoach();
   bindCaptures();
+  bindGlass();
   bindPlaces();
   bindFeedBay();
   bindRoom();

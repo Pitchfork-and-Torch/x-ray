@@ -311,6 +311,7 @@
             <button type="button" class="meta-chip" id="placeChip" hidden></button>
             <button type="button" class="meta-chip" id="feedChip">FEED DEMO</button>
             <button type="button" class="meta-chip is-room" id="roomChip" hidden></button>
+            <button type="button" class="meta-chip is-ghost" id="ghostChip" aria-pressed="false" aria-label="Ghost mode: text only, no glass">GHOST</button>
           </div>
           <span class="sr-only" id="lockLive" aria-live="polite"></span>
         </div>
@@ -341,9 +342,27 @@
             <span data-i18n="enableLock">Turn on motion</span>
           </button>
 
+          <div class="chrome glass-panel" id="glassPanel" role="group" aria-label="Card glass" hidden>
+            <div class="glass-range">
+              <span aria-hidden="true">Clear</span>
+              <input type="range" class="blend-slider" id="glassQuick" data-glass-slider min="10" max="85" step="1" value="40" aria-label="Glass blend, clear to frosted" />
+              <span aria-hidden="true">Frosted</span>
+              <output data-glass-value for="glassQuick">40%</output>
+            </div>
+            <div class="glass-chips">
+              <button type="button" class="chip-toggle" data-glass-toggle="textShadow" aria-pressed="true">Text shadow</button>
+              <button type="button" class="chip-toggle" data-glass-toggle="autoTint" aria-pressed="false">Auto-tint</button>
+              <button type="button" class="chip-toggle" data-glass-toggle="ghost" aria-pressed="false">Ghost</button>
+              <button type="button" class="bar-btn is-icon" id="btnGlassClose" aria-label="Close glass controls"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+            </div>
+          </div>
+
           <div class="chrome tool-rail" id="chromeTools" role="toolbar" aria-label="Room tools">
             <button type="button" class="tool-btn" id="btnFeed" aria-haspopup="dialog">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16"/><path d="M4 12h16"/><path d="M4 19h10"/></svg><span>Feed</span>
+            </button>
+            <button type="button" class="tool-btn" id="btnGlass" aria-expanded="false" aria-controls="glassPanel">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 14 14 4"/><path d="M10 20 20 10"/></svg><span>Glass</span>
             </button>
             <button type="button" class="tool-btn" id="btnPlaces" aria-haspopup="dialog">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg><span>Places</span>
@@ -412,11 +431,20 @@
           <label class="toggle-row"><span><b data-i18n="spatialAudio">Spatial audio cues</b><small>A soft tone from the direction of each pin</small></span><input type="checkbox" id="setSpatialAudio" /></label>
           <label class="toggle-row"><span><b data-i18n="battery">Battery saver</b><small>Lower frame rate, no blur</small></span><input type="checkbox" id="setBattery" /></label>
           <label class="toggle-row"><span><b data-i18n="reduced">Reduced motion</b><small>No drift, easing, or tilt</small></span><input type="checkbox" id="setReduced" /></label>
-          <label class="toggle-row"><span><b data-i18n="contrast">High contrast</b><small>Nearly solid cards for harsh light</small></span><input type="checkbox" id="setContrast" /></label>
-          <div class="field-row">
-            <label for="blendSlider"><b data-i18n="blend">Glass blend</b><small>The lightest the cards may get. They darken by themselves on bright scenes.</small></label>
-            <input type="range" id="blendSlider" class="blend-slider" min="20" max="95" value="72" />
+          <h3 class="sheet-sub">Card glass</h3>
+          <div class="field-row is-glass">
+            <label for="blendSlider"><b data-i18n="blend">Glass blend</b><small>From clear to frosted. What you pick holds in any light.</small></label>
+            <div class="glass-range">
+              <span aria-hidden="true">Clear</span>
+              <input type="range" id="blendSlider" class="blend-slider" data-glass-slider min="10" max="85" step="1" value="40" />
+              <span aria-hidden="true">Frosted</span>
+              <output data-glass-value for="blendSlider">40%</output>
+            </div>
           </div>
+          <label class="toggle-row"><span><b data-i18n="textShadow">Text shadow</b><small>A crisp dark edge behind words and icons, so posts stay sharp on clear glass in daylight</small></span><input type="checkbox" id="setTextShadow" data-glass-toggle="textShadow" checked /></label>
+          <label class="toggle-row"><span><b data-i18n="autoTint">Bright-scene auto-tint</b><small>Darken the glass a little when the scene is bright. Off: the blend never changes</small></span><input type="checkbox" id="setAutoTint" data-glass-toggle="autoTint" /></label>
+          <label class="toggle-row"><span><b data-i18n="ghostMode">Ghost mode</b><small>No glass at all. Posts float over the world as text</small></span><input type="checkbox" id="setGhost" data-glass-toggle="ghost" /></label>
+          <label class="toggle-row"><span><b data-i18n="contrast">High contrast</b><small>Nearly solid cards for harsh light</small></span><input type="checkbox" id="setContrast" /></label>
           <div class="field-row">
             <label for="momentSeconds"><b>Moment length</b><small>How long a Moment records</small></label>
             <select id="momentSeconds" class="select">

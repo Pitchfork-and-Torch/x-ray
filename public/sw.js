@@ -15,6 +15,7 @@ const PRECACHE = [
   "/assets/app/demo-posts.js",
   "/assets/app/features/captures.js",
   "/assets/app/features/feed-ui.js",
+  "/assets/app/features/glass-ui.js",
   "/assets/app/features/places-ui.js",
   "/assets/app/features/room-ui.js",
   "/assets/app/gallery-idb.js",
