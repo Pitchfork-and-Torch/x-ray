@@ -77,40 +77,7 @@ look = pose.lookFromMatrix(rollAboutCamera(-90), 90);
 near(look.roll, 0, "landscape reads level");
 near(look.heading, 0, "landscape heading");
 
-// The quaternion path agrees with the Euler path.
-function quatFromMatrix(m) {
-  const tr = m[0] + m[4] + m[8];
-  let x;
-  let y;
-  let z;
-  let w;
-  if (tr > 0) {
-    const s = Math.sqrt(tr + 1) * 2;
-    w = s / 4;
-    x = (m[7] - m[5]) / s;
-    y = (m[2] - m[6]) / s;
-    z = (m[3] - m[1]) / s;
-  } else if (m[0] > m[4] && m[0] > m[8]) {
-    const s = Math.sqrt(1 + m[0] - m[4] - m[8]) * 2;
-    w = (m[7] - m[5]) / s;
-    x = s / 4;
-    y = (m[1] + m[3]) / s;
-    z = (m[2] + m[6]) / s;
-  } else if (m[4] > m[8]) {
-    const s = Math.sqrt(1 + m[4] - m[0] - m[8]) * 2;
-    w = (m[2] - m[6]) / s;
-    x = (m[1] + m[3]) / s;
-    y = s / 4;
-    z = (m[5] + m[7]) / s;
-  } else {
-    const s = Math.sqrt(1 + m[8] - m[0] - m[4]) * 2;
-    w = (m[3] - m[1]) / s;
-    x = (m[2] + m[6]) / s;
-    y = (m[5] + m[7]) / s;
-    z = s / 4;
-  }
-  return [x, y, z, w];
-}
+// Rotation matrices stay orthonormal for any reading.
 for (const [a, b, g] of [
   [0, 90, 0],
   [123, 80, 12],
@@ -119,14 +86,20 @@ for (const [a, b, g] of [
   [200, 120, 5],
 ]) {
   const m = pose.matrixFromEuler(a, b, g);
-  const viaEuler = pose.lookFromMatrix(m);
-  const viaQuat = pose.lookFromQuaternion(quatFromMatrix(m));
-  near(pose.wrap180(viaEuler.heading - viaQuat.heading), 0, `quat heading ${a}/${b}/${g}`, 0.05);
-  near(viaEuler.pitch, viaQuat.pitch, `quat pitch ${a}/${b}/${g}`, 0.05);
-  near(viaEuler.roll, viaQuat.roll, `quat roll ${a}/${b}/${g}`, 0.05);
-  // A rotation matrix keeps its columns unit length.
-  near(Math.hypot(m[0], m[3], m[6]), 1, "unit column");
+  near(Math.hypot(m[0], m[3], m[6]), 1, "unit column x");
+  near(Math.hypot(m[2], m[5], m[8]), 1, "unit column z");
+  near(m[0] * m[1] + m[3] * m[4] + m[6] * m[7], 0, "columns orthogonal");
+  const l = pose.lookFromMatrix(m);
+  ok(Number.isFinite(l.heading) && Math.abs(l.pitch) <= 90 && Math.abs(l.roll) <= 180, `finite look ${a}/${b}/${g}`);
 }
+
+// Upright is where raw alpha and gamma fold together. Both turn the view about
+// the vertical there, so the heading must be the same whichever one carries it.
+const viaGamma = pose.lookFromEuler(0, 90, 10);
+const viaAlpha = pose.lookFromEuler(10, 90, 0);
+near(pose.wrap180(viaGamma.heading - viaAlpha.heading), 0, "alpha and gamma agree while upright");
+near(viaGamma.roll, 0, "no roll from gamma while upright", 0.01);
+near(viaGamma.pitch, 0, "no pitch from gamma while upright", 0.01);
 
 near(pose.wrap180(190), -170, "wrap180 high");
 near(pose.wrap180(-190), 170, "wrap180 low");
@@ -163,6 +136,15 @@ for (let i = 0; i < 240; i++) {
 }
 ok(peak <= 100.0001, "smoothDamp does not overshoot");
 near(filter.smoothstep(0, 10, 5), 0.5, "smoothstep mid");
+
+// Circular mean handles the wrap at +/-180 and settles on a steady offset.
+const cm = new filter.CircularMean(0.1);
+ok(cm.value() === null, "circular mean starts empty");
+for (let i = 0; i < 200; i++) cm.add(i % 2 ? 178 : -178);
+near(Math.abs(cm.value()), 180, "circular mean across the wrap", 1);
+const cm2 = new filter.CircularMean(0.1);
+for (let i = 0; i < 200; i++) cm2.add(42 + (i % 2 ? 3 : -3));
+near(cm2.value(), 42, "circular mean steady", 0.5);
 near(filter.easeOutCubic(1), 1, "ease end");
 
 // Projection.

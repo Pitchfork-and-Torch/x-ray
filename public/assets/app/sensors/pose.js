@@ -52,30 +52,6 @@ export function matrixFromEuler(alpha, beta, gamma) {
   ];
 }
 
-/** Row-major 3x3 from a unit quaternion [x, y, z, w] (Generic Sensor API order). */
-export function matrixFromQuaternion(q) {
-  const x = Number(q && q[0]) || 0;
-  const y = Number(q && q[1]) || 0;
-  const z = Number(q && q[2]) || 0;
-  const w = q && q[3] != null ? Number(q[3]) : 1;
-  const n = Math.hypot(x, y, z, w) || 1;
-  const qx = x / n;
-  const qy = y / n;
-  const qz = z / n;
-  const qw = w / n;
-  return [
-    1 - 2 * (qy * qy + qz * qz),
-    2 * (qx * qy - qz * qw),
-    2 * (qx * qz + qy * qw),
-    2 * (qx * qy + qz * qw),
-    1 - 2 * (qx * qx + qz * qz),
-    2 * (qy * qz - qx * qw),
-    2 * (qx * qz - qy * qw),
-    2 * (qy * qz + qx * qw),
-    1 - 2 * (qx * qx + qy * qy),
-  ];
-}
-
 /**
  * Camera look direction from a device rotation matrix.
  * `screenAngle` is screen.orientation.angle, so landscape reads level too.
@@ -113,8 +89,4 @@ export function lookFromMatrix(m, screenAngle = 0) {
 
 export function lookFromEuler(alpha, beta, gamma, screenAngle = 0) {
   return lookFromMatrix(matrixFromEuler(alpha, beta, gamma), screenAngle);
-}
-
-export function lookFromQuaternion(q, screenAngle = 0) {
-  return lookFromMatrix(matrixFromQuaternion(q), screenAngle);
 }

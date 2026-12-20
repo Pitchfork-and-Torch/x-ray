@@ -86,3 +86,33 @@ export function smoothstep(lo, hi, v) {
   const t = clamp((v - lo) / (hi - lo || 1), 0, 1);
   return t * t * (3 - 2 * t);
 }
+
+/** Running average for angles in degrees. Safe across the +/-180 wrap. */
+export class CircularMean {
+  constructor(rate = 0.02, warmup = 20) {
+    this.rate = rate;
+    this.warmup = warmup;
+    this.reset();
+  }
+
+  reset() {
+    this.s = 0;
+    this.c = 0;
+    this.n = 0;
+  }
+
+  add(deg) {
+    if (!Number.isFinite(deg)) return;
+    const r = (deg * Math.PI) / 180;
+    const k = this.n === 0 ? 1 : Math.max(this.rate, 1 / (this.n + 1));
+    this.s += (Math.sin(r) - this.s) * k;
+    this.c += (Math.cos(r) - this.c) * k;
+    this.n++;
+  }
+
+  /** Mean in degrees, or null until enough samples have arrived. */
+  value() {
+    if (this.n < this.warmup) return null;
+    return (Math.atan2(this.s, this.c) * 180) / Math.PI;
+  }
+}
