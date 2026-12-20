@@ -5,7 +5,8 @@
  */
 import { DRAFT_KEY, VERSION, loadSettings, saveSettings, state } from "./state.js";
 import { applyLocale, t } from "./i18n.js";
-import { startCamera, stopCamera } from "./camera.js";
+import { checkCamera, onCameraDrop, startCamera, stopCamera } from "./camera.js";
+import { awake, holdAwake, letSleep, wakeSupported } from "./wake.js";
 import {
   likelyHasMotionSensors,
   needsOrientationPermission,
@@ -52,13 +53,14 @@ import {
   updateLockBadge,
 } from "./render/depth-stack.js";
 import { nextSceneId, sceneName } from "./render/scenes.js";
-import { refreshGlass, sampleAmbient } from "./ambient.js";
+import { sampleAmbient } from "./ambient.js";
 import { bindGestures } from "./gestures.js";
 import { disposeAudio, setSpatialAudioEnabled, updateSpatialAudio } from "./audio-spatial.js";
 import { enrichWithXai, localInsight } from "./insights.js";
 import { clearSpot, pinCard, unpinCard } from "./pins.js";
 import { createNote } from "./notes.js";
 import { anchorForPlace, listPlaces, originForSave } from "./places.js";
+import { composeLive } from "./x-live.js";
 import { loadOwnedFeed, saveOwnedFeed } from "./owned-feed.js";
 import { loadApiKey, migrateLegacyGallery, saveApiKey } from "./gallery-idb.js";
 import { probeImmersiveAr, startHitTest } from "./xr-hit.js";
@@ -75,7 +77,9 @@ import {
   persistActivePlace,
   refreshPlacesList,
 } from "./features/places-ui.js";
+import { bindGlass, closeGlassPanel, syncGlass, toggleGhost, toggleGlassPanel } from "./features/glass-ui.js";
 import { bindFeedBay, importedCount, openFeedBay, refreshFeedBay, setFeedSource, setFilter } from "./features/feed-ui.js";
+import { bindLive, connectX, finishSignIn, liveOnOpen, liveReady, rememberLivePin } from "./features/x-ui.js";
 import {
   bindRoom,
   burst,
@@ -121,6 +125,7 @@ function saveDraft() {
 /** The cards to show when no saved place is open. */
 function baseLayout() {
   const notes = state.ownedCards.filter((card) => card.source === "note").map((card) => ({ ...card }));
+  if (state.feedSource === "x") return composeLive(state.x.cards, state.x.pins.concat(notes));
   if (state.feedSource === "owned") {
     if (importedCount()) return state.ownedCards.map((card) => ({ ...card }));
     state.feedSource = "demo";
@@ -136,6 +141,7 @@ function baseLayout() {
 }
 
 function feedLabel() {
+  if (state.feedSource === "x") return state.x.user ? `LIVE X @${state.x.user.username.toUpperCase()}` : "LIVE X";
   return state.feedSource === "owned" ? `YOUR FEED ${importedCount()}` : "FEED DEMO";
 }
 
@@ -151,6 +157,7 @@ function updateChips() {
     const filter = state.feedFilter;
     feed.textContent = filter ? `FILTER ${filter.toUpperCase()}` : feedLabel();
     feed.classList.toggle("has-filter", !!filter);
+    feed.classList.toggle("is-live", !filter && state.feedSource === "x");
     feed.setAttribute("aria-label", filter ? `Filtered by ${filter}. Open Feed Bay.` : `${feedLabel()}. Open Feed Bay.`);
   }
   const scene = $("#sceneLabel");
@@ -159,12 +166,15 @@ function updateChips() {
 
 function updatePulse() {
   const set = (sel, text) => $$(sel).forEach((el) => (el.textContent = text));
-  set(".pulse-version", `v${VERSION}`);
+  set(".pulse-version", buildId() ? `v${VERSION} (${buildId().split("-").pop()})` : `v${VERSION}`);
   set(".pulse-cache", `xray-v${VERSION}`);
   set(".pulse-camera", state.cameraPerm);
+  set(".pulse-awake", !wakeSupported() ? "not available here" : awake() ? "held while the room is open" : "not held");
   set(".pulse-lock", state.xrOn ? "WEBXR" : $("#lockBadge")?.textContent || tr("lockScroll"));
   set(".pulse-compass", !worldActive() ? "not in use" : Number.isFinite(northOffset()) ? "found" : "not found yet");
   set(".pulse-feed", feedLabel());
+  const who = state.x.user && state.x.user.username ? `signed in as @${state.x.user.username}` : "signed in";
+  set(".pulse-x", { "signed-in": who, unconfigured: "not switched on for this site", offline: "offline" }[state.x.status] || "not signed in");
   set(".pulse-places", state.place ? `${state.placesCount} (open: ${state.place.name})` : String(state.placesCount));
   set(".pulse-gallery", String(state.galleryCount || 0));
   set(".pulse-room", state.room.id ? `${state.room.id} (${state.room.phase})` : "none");
@@ -199,7 +209,10 @@ async function persistLayout({ card, removedId }) {
     state.ownedCards = state.ownedCards.filter((c) => String(c.id) !== String(removedId));
     ownedDirty = state.ownedCards.length !== before;
   }
-  if (card && card.source !== "demo") {
+  if (card && card.source === "x") {
+    // A live post is never copied into your own feed. Outside a saved place, its pin rides with the timeline.
+    if (!state.place) rememberLivePin(card);
+  } else if (card && card.source !== "demo") {
     const i = state.ownedCards.findIndex((c) => String(c.id) === String(card.id));
     if (i >= 0) {
       // A pin moved inside a saved place belongs to that place, not to the feed.
@@ -241,18 +254,17 @@ function applyPrefs() {
     setBattery: s.batterySaver,
     setReduced: s.reducedMotion,
     setContrast: s.highContrast,
+    setKeepAwake: s.keepAwake !== false,
   };
   for (const [id, on] of Object.entries(checks)) {
     const el = document.getElementById(id);
     if (el) el.checked = !!on;
   }
-  const blend = $("#blendSlider");
-  if (blend) blend.value = String(s.blend || 72);
   const secs = $("#momentSeconds");
   if (secs) secs.value = Number(s.momentSeconds) === 5 ? "5" : "3";
   const xr = $("#btnXr");
   if (xr && (s.reducedMotion || s.batterySaver)) xr.hidden = true;
-  refreshGlass();
+  syncGlass();
   invalidate();
   updateLockBadge();
 }
@@ -550,6 +562,26 @@ async function setMode(mode, opts = {}) {
   updatePulse();
 }
 
+/** The tab came back, or the camera dropped out: put the live picture back if it can be. */
+async function reviveCamera() {
+  if (!state.arOpen || state.mode !== "live" || document.hidden || modeBusy) return;
+  const result = await checkCamera();
+  if (!state.arOpen || state.mode !== "live") return;
+  if (result === "lost") {
+    await setMode("demo", { quiet: true });
+    const line = "The camera stopped. Showing a demo scene. Tap Live to bring it back.";
+    toast(line, { duration: 5200 });
+    announce(line);
+  } else if (result === "restarted") {
+    measureStage();
+    invalidate();
+  }
+}
+
+function keepAwake() {
+  if (state.arOpen && state.settings.keepAwake !== false) void holdAwake().then(updatePulse);
+}
+
 function cycleScene() {
   if (state.mode !== "demo") return;
   const stage = $("#arStage");
@@ -607,6 +639,8 @@ async function showStage(live, opts = {}) {
   else if (canMove) await startMotion({ quiet: true });
   if (!state.arOpen) return;
   if (state.settings.spatialAudio) setSpatialAudioEnabled(true);
+  keepAwake();
+  liveOnOpen();
   if (!state.settings.seenCoach410) setTimeout(() => state.arOpen && !sheetOpen() && startCoach(), 700);
 }
 
@@ -639,8 +673,10 @@ function closeRoom() {
   stopMotion();
   showMotionPill(false);
   disposeAudio();
+  letSleep();
   void endXr();
   stopCoach();
+  closeGlassPanel();
   selectCard("");
   closeSheets({ restore: false });
   const root = $("#arRoot");
@@ -691,7 +727,14 @@ function updateCardBar() {
   const insight = $("#btnCardInsight");
   if (insight) insight.hidden = ghost || !state.settings.showInsights;
   const remove = $("#btnCardRemove");
-  if (remove) remove.hidden = ghost || card.source === "demo";
+  if (remove) remove.hidden = ghost || card.source === "demo" || card.source === "x";
+  const open = $("#btnOpenOnX");
+  if (open) {
+    const link = !ghost && card.source === "x" && /^https:\/\/x\.com\//.test(card.url || "") ? card.url : "";
+    open.hidden = !link;
+    if (link) open.href = link;
+    else open.removeAttribute("href");
+  }
 }
 
 function selectCard(id) {
@@ -764,7 +807,7 @@ function removeFocused() {
   if (idx < 0) return;
   const layout = state.layout;
   const card = layout[idx];
-  if (card.source === "demo") return;
+  if (card.source === "demo" || card.source === "x") return;
   layout.splice(idx, 1);
   state.focusId = "";
   layoutChanged({ removedId: card.id });
@@ -968,12 +1011,20 @@ function bindStage() {
     selectCard(node.dataset.id);
   });
 
+  // Back to the top, once the reader is a few screens down.
+  const top = $("#btnTop");
+  top?.addEventListener("click", () => {
+    scroll?.scrollTo({ top: 0, behavior: state.settings.reducedMotion ? "auto" : "smooth" });
+    scroll?.focus({ preventScroll: true });
+  });
+
   // Walk-safe: the controls step back while the feed is moving.
   let walkTimer = 0;
   scroll?.addEventListener(
     "scroll",
     () => {
       noteMovement();
+      if (top) top.hidden = scroll.scrollTop < scroll.clientHeight * 1.5;
       if (!state.settings.walkSafe) return;
       stage.classList.add("is-walking");
       clearTimeout(walkTimer);
@@ -990,9 +1041,24 @@ function bindStage() {
     },
   });
 
-  $("#arVideo")?.addEventListener("loadedmetadata", () => {
-    measureStage();
-    invalidate();
+  // The camera picture changes shape when the phone turns. Lay the room out again when it does.
+  const video = $("#arVideo");
+  for (const type of ["loadedmetadata", "resize"]) {
+    video?.addEventListener(type, () => {
+      measureStage();
+      invalidate();
+    });
+  }
+  // A phone pauses the camera picture when the tab leaves the screen, and does not always start it again.
+  video?.addEventListener("pause", () => {
+    if (state.arOpen && state.mode === "live" && !document.hidden) setTimeout(() => void reviveCamera(), 250);
+  });
+  onCameraDrop(() => void reviveCamera());
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) {
+      void reviveCamera();
+      keepAwake();
+    }
   });
 
   let resizeTimer = 0;
@@ -1007,8 +1073,13 @@ function bindStage() {
   window.addEventListener("resize", onResize);
   window.addEventListener("orientationchange", onResize);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) stopLoop();
-    else startLoop();
+    if (document.hidden) {
+      stopLoop();
+      return;
+    }
+    startLoop();
+    void reviveCamera();
+    keepAwake();
   });
 
   $("#hintLeft")?.addEventListener("click", () => followHint("left"));
@@ -1060,6 +1131,9 @@ function bindControls() {
   $("#btnXr")?.addEventListener("click", () => void startXr());
   $("#btnSettings")?.addEventListener("click", () => openSheet("settingsSheet"));
 
+  $("#btnXSheetDemo")?.addEventListener("click", () => openRoom(false));
+  $("#btnXSheetFeed")?.addEventListener("click", () => void openFeedBay());
+
   $("#btnWhatsNew")?.addEventListener("click", () => openSheet("whatsNewSheet"));
   $("#btnWhatsNewDemo")?.addEventListener("click", () => openRoom(false));
   $("#btnPrivacy")?.addEventListener("click", () => {
@@ -1100,11 +1174,14 @@ function bindSettings() {
     setBattery: "batterySaver",
     setReduced: "reducedMotion",
     setContrast: "highContrast",
+    setKeepAwake: "keepAwake",
   };
   for (const [id, key] of Object.entries(toggles)) {
     document.getElementById(id)?.addEventListener("change", (e) => {
       const on = !!e.target.checked;
       state.settings[key] = on;
+      // Solid cards and no cards cannot both hold.
+      if (key === "highContrast" && on) state.settings.ghost = false;
       saveSettings();
       applyPrefs();
       if (key === "worldLock" || key === "reducedMotion") {
@@ -1124,13 +1201,13 @@ function bindSettings() {
       }
       if (key === "followFeed" && on) resetFeedSpot();
       if (key === "walkSafe" && !on) $("#arStage")?.classList.remove("is-walking");
+      if (key === "keepAwake") {
+        if (on) keepAwake();
+        else letSleep();
+        updatePulse();
+      }
     });
   }
-  $("#blendSlider")?.addEventListener("input", (e) => {
-    state.settings.blend = Number(e.target.value) || 72;
-    refreshGlass();
-  });
-  $("#blendSlider")?.addEventListener("change", saveSettings);
   $("#momentSeconds")?.addEventListener("change", (e) => {
     state.settings.momentSeconds = Number(e.target.value) === 5 ? 5 : 3;
     saveSettings();
@@ -1168,6 +1245,7 @@ function bindKeys() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (sheetOpen()) closeSheets();
+      else if (closeGlassPanel()) $("#btnGlass")?.focus({ preventScroll: true });
       else if (state.focusId) selectCard("");
       else if (state.arOpen) closeRoom();
       return;
@@ -1188,7 +1266,10 @@ function bindKeys() {
     else if (key === "n") run(() => openSheet("noteSheet", { focus: "#noteInput" }));
     else if (key === "f") run(() => void openFeedBay());
     else if (key === "i") run(() => showInsight(cardNode(state.focusId)));
+    else if (key === "o") run(() => $("#btnOpenOnX")?.hidden === false && $("#btnOpenOnX").click());
     else if (key === "s") run(cycleScene);
+    else if (key === "g") run(toggleGhost);
+    else if (key === "b") run(toggleGlassPanel);
     else if (key === "m") run(() => void takeMoment());
     else if (key === " " && !e.target.closest("button, a, .post-card, .room-pin")) run(() => void takeStill());
   });
@@ -1196,7 +1277,7 @@ function bindKeys() {
 
 /* ---------- links into the app ---------- */
 
-const LINK_KEYS = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr", "scene"];
+const LINK_KEYS = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr", "scene", "x", "reason", "fresh"];
 
 async function applyDeepLinks() {
   let params;
@@ -1217,6 +1298,14 @@ async function applyDeepLinks() {
     applyPrefs();
   }
   if (params.get("feed") === "owned") setFeedSource("owned", { silent: true });
+
+  // Back from signing in with X.
+  let afterSignIn = "";
+  const outcome = params.get("x");
+  if (outcome) {
+    afterSignIn = await finishSignIn(outcome, params.get("reason") || "");
+    acted = true;
+  }
 
   const placeId = params.get("place");
   if (placeId) {
@@ -1243,12 +1332,20 @@ async function applyDeepLinks() {
     markOnboarded();
     await showStage(false);
     acted = true;
+  } else if (afterSignIn) {
+    markOnboarded();
+    await showStage(afterSignIn === "live");
   }
   if (room && !handlesLink) {
     openRoomSheet();
     void joinByCode(room);
   }
 
+  if (params.get("connect") === "x") {
+    // Signed in: the live timeline opens in the room. Otherwise the sheet explains sign-in.
+    void connectX();
+    acted = true;
+  }
   if (params.get("whatsnew") === "1") {
     openSheet("whatsNewSheet");
     acted = true;
@@ -1278,6 +1375,45 @@ async function applyDeepLinks() {
   return acted;
 }
 
+/* ---------- offline shell and new releases ---------- */
+
+const RELEASE_CHECK_MS = 15 * 60 * 1000;
+
+/** The release this page was built as, or "" when the files are served straight from public/. */
+function buildId() {
+  const id = document.querySelector('meta[name="xray-build"]')?.content || "";
+  return /^[\w.-]+$/.test(id) && id !== "dev" ? id : "";
+}
+
+function startOfflineShell() {
+  if (!("serviceWorker" in navigator)) return;
+  const id = buildId();
+  let registration = null;
+  let asked = Date.now();
+  navigator.serviceWorker
+    .register(id ? `/sw.js?v=${id}` : "/sw.js")
+    .then((reg) => {
+      registration = reg;
+    })
+    .catch(() => {});
+  // A page left open for days would otherwise never hear about a release. Look when it comes back into view.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden || !registration || Date.now() - asked < RELEASE_CHECK_MS) return;
+    asked = Date.now();
+    registration.update().catch(() => {});
+  });
+  // When a new worker takes over, ask which release it belongs to. If it is not
+  // this page's, a newer X-Ray has shipped while this one was open.
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    navigator.serviceWorker.controller?.postMessage("xray-build");
+  });
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const theirs = event.data && event.data.xrayBuild;
+    if (!id || typeof theirs !== "string" || theirs === id || theirs === "dev") return;
+    toast("A newer X-Ray is ready.", { action: "Reload", duration: 12000, onAction: () => location.reload() });
+  });
+}
+
 /* ---------- start ---------- */
 
 async function init() {
@@ -1297,6 +1433,7 @@ async function init() {
     currentOrigin,
     anchorToPlace,
     baseLayout,
+    applyPrefs,
   });
 
   applyLocale(state);
@@ -1308,8 +1445,10 @@ async function init() {
   bindKeys();
   bindCoach();
   bindCaptures();
+  bindGlass();
   bindPlaces();
   bindFeedBay();
+  bindLive();
   bindRoom();
   bindPreview(() => openRoom(false));
   updateChips();
@@ -1327,6 +1466,13 @@ async function init() {
     state.ownedCards = [];
   }
   state.ownedCount = importedCount();
+  // Only wait to hear about Live X when the page needs the answer to draw the room.
+  const live = liveReady();
+  let wantsLive = state.feedSource === "x";
+  try {
+    wantsLive = wantsLive || new URLSearchParams(location.search).has("x");
+  } catch (_) {}
+  if (wantsLive) await live;
   state.layout = baseLayout();
   try {
     const places = await listPlaces();
@@ -1349,14 +1495,16 @@ async function init() {
     })
     .catch(() => {});
 
-  if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
-  }
+  // This page loaded its own code, so a later release is free to ask for one reload again.
+  try {
+    sessionStorage.removeItem("xray-recovered");
+  } catch (_) {}
+  startOfflineShell();
 
   // Tell returning visitors what changed, once. New visitors go straight to the room.
-  if (!state.settings.seenWhatsNew410) {
+  if (!state.settings.seenWhatsNew420) {
     const show = state.returning && !acted;
-    state.settings.seenWhatsNew410 = true;
+    state.settings.seenWhatsNew420 = true;
     saveSettings();
     if (show) {
       setTimeout(() => {

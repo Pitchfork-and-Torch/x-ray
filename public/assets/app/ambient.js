@@ -1,17 +1,32 @@
 /**
- * Reads the backdrop a few times a second, on this device, and tunes the card
- * glass to it: a tint that matches the room, and enough opacity that text stays
- * readable over a bright window or a busy street. Nothing sampled here is kept.
+ * Reads the backdrop a few times a second, on this device, and tunes the cards
+ * to it: a tint that matches the room, a text shadow as strong as the light
+ * calls for, and (only if the person asked for it) a darker glass on bright
+ * scenes. The Glass blend setting itself is never overridden. Nothing sampled
+ * here is kept.
  */
 import { state } from "./state.js";
-import { chooseGlass } from "./render/legibility.js";
+import { chooseGlass, glassFromPercent } from "./render/legibility.js";
 
 const SIZE = 24;
 let canvas;
 let ctx;
 let last = 0;
-let alpha = 0;
+let alpha = -1;
+let shadow = 0;
 let written = "";
+
+/** The glass settings as the legibility maths wants them. */
+export function glassPrefs() {
+  const s = state.settings;
+  return {
+    glass: glassFromPercent(s.glass),
+    textShadow: s.textShadow !== false,
+    autoTint: !!s.autoTint,
+    highContrast: !!s.highContrast,
+    ghost: !!s.ghost,
+  };
+}
 
 function ensureCanvas() {
   if (canvas) return;
@@ -23,19 +38,27 @@ function ensureCanvas() {
 
 function apply(stats, instant) {
   const root = document.documentElement;
-  const floor = state.settings.highContrast ? 0.92 : (state.settings.blend || 72) / 100;
-  const glass = chooseGlass(stats.bright, floor);
-  alpha = instant || !alpha ? glass.alpha : alpha + (glass.alpha - alpha) * 0.4;
-  const shown = Math.round(alpha * 50) / 50;
-  const key = `${shown}|${glass.brightText}|${stats.r >> 3}|${stats.g >> 3}|${stats.b >> 3}`;
+  const prefs = glassPrefs();
+  const look = chooseGlass(stats.bright, prefs);
+  alpha = instant || alpha < 0 ? look.alpha : alpha + (look.alpha - alpha) * 0.4;
+  shadow = instant ? look.shadow : shadow + (look.shadow - shadow) * 0.4;
+  const shown = Math.round(alpha * 100) / 100;
+  const edge = Math.round(shadow * 20) / 20;
+  const key = `${shown}|${edge}|${look.blur}|${look.brightText}|${prefs.ghost}|${stats.r >> 3}|${stats.g >> 3}|${stats.b >> 3}`;
   if (key === written) return;
   written = key;
   state.ambient = { r: stats.r, g: stats.g, b: stats.b, luma: stats.luma, bright: stats.bright };
   root.style.setProperty("--glass-alpha", String(shown));
+  root.style.setProperty("--glass-blur", `${look.blur}px`);
+  root.style.setProperty("--glass-sat", (1 + look.blur / 46).toFixed(2));
+  root.style.setProperty("--ts", String(edge));
   root.style.setProperty("--ambient-tint", `rgb(${stats.r},${stats.g},${stats.b})`);
   root.style.setProperty("--ambient-soft", `rgba(${stats.r},${stats.g},${stats.b},0.18)`);
   root.style.setProperty("--ambient-luma", stats.luma.toFixed(3));
-  root.classList.toggle("bright-scene", glass.brightText);
+  root.classList.toggle("bright-scene", look.brightText);
+  root.classList.toggle("text-shadow", edge > 0);
+  root.classList.toggle("ghost-mode", prefs.ghost);
+  root.classList.toggle("clear-glass", !prefs.ghost && shown <= 0.2);
 }
 
 function measure(source, sx, sy, sw, sh) {
@@ -84,9 +107,14 @@ export function sampleAmbient(now, backdrop, force = false) {
   }
 }
 
-/** The glass opacity on screen right now, for drawing captures that match. */
+/** The glass on screen right now, for drawing captures that match. */
 export function glassAlpha() {
-  return alpha || (state.settings.blend || 72) / 100;
+  return alpha < 0 ? chooseGlass(state.ambient.bright, glassPrefs()).alpha : alpha;
+}
+
+/** The text shadow strength on screen right now, 0 (none) to 1. */
+export function textShadowStrength() {
+  return alpha < 0 ? chooseGlass(state.ambient.bright, glassPrefs()).shadow : shadow;
 }
 
 /** Re-apply after a setting that changes the glass, without waiting for the next sample. */

@@ -3,16 +3,40 @@
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(self), microphone=(), geolocation=(), accelerometer=(self), gyroscope=(self), magnetometer=(self)
   Cross-Origin-Resource-Policy: cross-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://hits.jonbailey.xyz; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://api.x.ai https://*.jonbailey.xyz https://xray-signal.jonbailey.xyz https://cloudflareinsights.com https://hits.jonbailey.xyz; worker-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com https://hits.jonbailey.xyz; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://pbs.twimg.com https://abs.twimg.com; media-src 'self' blob:; connect-src 'self' https://api.x.ai https://*.jonbailey.xyz https://xray-signal.jonbailey.xyz https://cloudflareinsights.com https://hits.jonbailey.xyz; worker-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'; frame-ancestors 'self'
 
+# Caching. Rules that match the same path add their values together, so no two
+# rules below may set Cache-Control for the same file.
+
+# The page names the release it belongs to. It is always asked for again.
 /
   Cache-Control: public, max-age=0, must-revalidate
+  Cloudflare-CDN-Cache-Control: no-store
 
-/assets/*
-  Cache-Control: public, max-age=604800
+# One folder per release, named after its contents. A file here never changes,
+# so it can be kept for as long as anyone likes.
+/assets/r/*
+  Cache-Control: public, max-age=31536000, immutable
 
+# Where app code lived up to 4.1.0. Only a small reload helper is left here.
 /assets/app/*
-  Cache-Control: public, max-age=300, must-revalidate
+  Cache-Control: no-store
+  Cloudflare-CDN-Cache-Control: no-store
+
+/sw.js
+  Cache-Control: no-store
+  Cloudflare-CDN-Cache-Control: no-store
+
+/VERSION
+  Cache-Control: no-store
+  Cloudflare-CDN-Cache-Control: no-store
+  Content-Type: text/plain; charset=utf-8
+
+/404.html
+  Cache-Control: no-store
+
+/assets/infographic.jpg
+  Cache-Control: public, max-age=86400
 
 /og.jpg
   Cache-Control: public, max-age=86400
@@ -44,7 +68,3 @@
 /apple-touch-icon.png
   Cache-Control: public, max-age=86400
   Content-Type: image/png
-
-/VERSION
-  Cache-Control: public, max-age=300, must-revalidate
-  Content-Type: text/plain; charset=utf-8

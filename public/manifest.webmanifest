@@ -2,7 +2,7 @@
   "id": "/",
   "name": "X-Ray",
   "short_name": "X-Ray",
-  "description": "Your posts. Your room. On this device. Camera stays here. This host does not fetch X.",
+  "description": "Your posts. Your room. On this device. Camera stays here. Sign in with X is optional and read-only.",
   "start_url": "/?xray=1",
   "scope": "/",
   "display": "standalone",
@@ -48,6 +48,19 @@
       "short_name": "Live",
       "description": "See your cards over the camera. Frames stay on this device.",
       "url": "/?xray=1",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Live X",
+      "short_name": "Live X",
+      "description": "Your own X home timeline in the room. Optional sign-in, read-only.",
+      "url": "/?connect=x",
       "icons": [
         {
           "src": "/icon-192.png",

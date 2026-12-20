@@ -1,5 +1,5 @@
 /* X-Ray v4 app state */
-export const VERSION = "4.1.0";
+export const VERSION = "4.2.0";
 
 export const STORAGE_KEY = "xray-v3-settings";
 export const LOCALE_KEY = "xray-v3-locale";
@@ -26,7 +26,12 @@ export const state = {
     highContrast: false,
     worldLock: true,
     spatialAudio: false,
-    blend: 72,
+    // Card glass, as a percent from 10 (clear) to 85 (frosted).
+    glass: 40,
+    textShadow: true,
+    autoTint: false,
+    ghost: false,
+    keepAwake: true,
     handles: "",
     depthScale: 1,
     momentSeconds: 3,
@@ -35,8 +40,8 @@ export const state = {
     seenWhatsNew400: false,
     seenOnboarding: false,
     seenOnboarding400: false,
-    seenWhatsNew410: false,
     seenCoach410: false,
+    seenWhatsNew420: false,
     followFeed: true,
     scene: "studio",
     feedSource: "demo",
@@ -70,7 +75,22 @@ export const state = {
   },
   rafId: 0,
   pointerParallax: { x: 0, y: 0 },
-  feedSource: "demo",
+  feedSource: "demo", // demo | owned | x
+  // The signed-in visitor's own X timeline. Filled in by features/x-ui.js.
+  x: {
+    status: "unknown", // unknown | offline | unconfigured | signed-out | signed-in
+    user: null,
+    cards: [],
+    pins: [],
+    next: "",
+    ended: false,
+    newestId: "",
+    fetchedAt: 0,
+    loading: false,
+    error: "",
+    missing: [],
+    callbackUrl: "",
+  },
   place: null,
   layout: null,
   ghosts: [],
@@ -103,7 +123,6 @@ export function loadSettings() {
         batterySaver: old.batterySaver ?? false,
         reducedMotion: old.reducedMotion ?? false,
         highContrast: old.highContrast ?? false,
-        blend: old.blend ?? 72,
         handles: old.handles || "",
       });
       saveSettings();
@@ -113,7 +132,8 @@ export function loadSettings() {
     const loc = localStorage.getItem(LOCALE_KEY) || localStorage.getItem("xray-v2-locale");
     if (loc) state.locale = loc;
   } catch (_) {}
-  state.feedSource = state.settings.feedSource === "owned" ? "owned" : "demo";
+  const source = state.settings.feedSource;
+  state.feedSource = source === "owned" || source === "x" ? source : "demo";
 }
 
 export function saveSettings() {

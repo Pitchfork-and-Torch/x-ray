@@ -1,0 +1,22 @@
+name: Test
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Unit checks, then a walk through the built site in headless Chrome
+      # (390 x 844, stand-in camera, sign-in against a stand-in for X).
+      - name: Check
+        run: node scripts/test_all.mjs
+      - name: Build
+        run: node scripts/build.mjs

@@ -9,6 +9,8 @@ export const hub = {
   /** The layout changed: rebuild, save it, and tell a connected peer. */
   layoutChanged() {},
   updatePulse() {},
+  /** Apply the saved preferences to the page. */
+  applyPrefs() {},
   /** Open the room. Pass true to start on the live camera. */
   openRoom() {},
   setFeedSource() {},

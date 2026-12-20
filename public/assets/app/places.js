@@ -4,6 +4,7 @@
  */
 import { PLACES_STORE } from "./state.js";
 import { idbAll, idbDelete, idbPut } from "./gallery-idb.js";
+import { cleanLiveCard } from "./x-live.js";
 
 export const PLACE_CAP = 20;
 export const PLACE_DEFAULTS = ["Room", "Desk", "Street"];
@@ -29,7 +30,19 @@ function num(v, fallback = 0) {
 
 export function normalizePlaceCard(raw, index = 0) {
   const post = raw && raw.post && typeof raw.post === "object" ? raw.post : raw || {};
-  const source = raw?.source === "owned" || raw?.source === "note" ? raw.source : "demo";
+  let source = raw?.source === "owned" || raw?.source === "note" ? raw.source : "demo";
+  // A pinned live post keeps what its card needs to look the same next time: picture, media, link.
+  let live = null;
+  if (raw?.source === "x") {
+    live = cleanLiveCard(post.x || post);
+    if (live) {
+      source = "x";
+      delete live.pinned;
+      delete live.az;
+      delete live.el;
+      delete live.plane;
+    }
+  }
   return {
     id: String(raw?.id || post.id || "card-" + index),
     az: num(raw?.az ?? post.az),
@@ -45,6 +58,7 @@ export function normalizePlaceCard(raw, index = 0) {
       reposts: post.reposts ?? 0,
       insight: String(post.insight || "").slice(0, 500),
       theme: String(post.theme || "default").slice(0, 24),
+      ...(live ? { x: live } : {}),
     },
   };
 }
@@ -52,7 +66,7 @@ export function normalizePlaceCard(raw, index = 0) {
 export function serializePlace(input, now = Date.now()) {
   const src = input && typeof input === "object" ? input : {};
   const cards = Array.isArray(src.cards) ? src.cards.map((c, i) => normalizePlaceCard(c, i)) : [];
-  const source = src.source === "owned" ? "owned" : "demo";
+  const source = src.source === "owned" || src.source === "x" ? src.source : "demo";
   return {
     id: String(src.id || newPlaceId(now)),
     name: String(src.name || "Room").trim().slice(0, 48) || "Room",
@@ -86,6 +100,7 @@ export function layoutFromPlace(place) {
   const restored = restorePlace(place);
   if (!restored) return [];
   return restored.cards.map((c) => ({
+    ...(c.post.x || {}),
     id: c.id,
     source: c.source,
     pinned: c.pinned,

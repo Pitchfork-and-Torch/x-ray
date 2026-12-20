@@ -1,6 +1,8 @@
 # Feed Bay schema
 
-X-Ray 4.0 reads posts on this device. The host does not fetch X, Twitter, or any social API.
+Feed Bay reads posts on this device. It fetches nothing: not X, not a link, not a file from anywhere but your own hands.
+
+The live X timeline that arrives with Sign in with X is a separate source. It does not pass through Feed Bay, is not limited to 80 cards, and is never exported. See [X_OAUTH_SETUP.md](./X_OAUTH_SETUP.md).
 
 A feed is a JSON array of cards, NDJSON (one card per line), a markdown list, or an X archive `tweets.js` / `tweets.json` file you already have.
 
