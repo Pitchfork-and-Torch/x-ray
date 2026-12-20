@@ -41,6 +41,7 @@ const PRECACHE = [
   "/assets/app/share-protocol.js",
   "/assets/app/state.js",
   "/assets/app/ui.js",
+  "/assets/app/wake.js",
   "/assets/app/webrtc-room.js",
   "/assets/app/x-live.js",
   "/assets/app/xr-hit.js",

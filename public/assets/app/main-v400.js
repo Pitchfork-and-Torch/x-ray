@@ -5,7 +5,8 @@
  */
 import { DRAFT_KEY, VERSION, loadSettings, saveSettings, state } from "./state.js";
 import { applyLocale, t } from "./i18n.js";
-import { startCamera, stopCamera } from "./camera.js";
+import { checkCamera, onCameraDrop, startCamera, stopCamera } from "./camera.js";
+import { awake, holdAwake, letSleep, wakeSupported } from "./wake.js";
 import {
   likelyHasMotionSensors,
   needsOrientationPermission,
@@ -168,6 +169,7 @@ function updatePulse() {
   set(".pulse-version", `v${VERSION}`);
   set(".pulse-cache", `xray-v${VERSION}`);
   set(".pulse-camera", state.cameraPerm);
+  set(".pulse-awake", !wakeSupported() ? "not available here" : awake() ? "held while the room is open" : "not held");
   set(".pulse-lock", state.xrOn ? "WEBXR" : $("#lockBadge")?.textContent || tr("lockScroll"));
   set(".pulse-compass", !worldActive() ? "not in use" : Number.isFinite(northOffset()) ? "found" : "not found yet");
   set(".pulse-feed", feedLabel());
@@ -250,6 +252,7 @@ function applyPrefs() {
     setBattery: s.batterySaver,
     setReduced: s.reducedMotion,
     setContrast: s.highContrast,
+    setKeepAwake: s.keepAwake !== false,
   };
   for (const [id, on] of Object.entries(checks)) {
     const el = document.getElementById(id);
@@ -557,6 +560,26 @@ async function setMode(mode, opts = {}) {
   updatePulse();
 }
 
+/** The tab came back, or the camera dropped out: put the live picture back if it can be. */
+async function reviveCamera() {
+  if (!state.arOpen || state.mode !== "live" || document.hidden || modeBusy) return;
+  const result = await checkCamera();
+  if (!state.arOpen || state.mode !== "live") return;
+  if (result === "lost") {
+    await setMode("demo", { quiet: true });
+    const line = "The camera stopped. Showing a demo scene. Tap Live to bring it back.";
+    toast(line, { duration: 5200 });
+    announce(line);
+  } else if (result === "restarted") {
+    measureStage();
+    invalidate();
+  }
+}
+
+function keepAwake() {
+  if (state.arOpen && state.settings.keepAwake !== false) void holdAwake().then(updatePulse);
+}
+
 function cycleScene() {
   if (state.mode !== "demo") return;
   const stage = $("#arStage");
@@ -614,6 +637,7 @@ async function showStage(live, opts = {}) {
   else if (canMove) await startMotion({ quiet: true });
   if (!state.arOpen) return;
   if (state.settings.spatialAudio) setSpatialAudioEnabled(true);
+  keepAwake();
   liveOnOpen();
   if (!state.settings.seenCoach410) setTimeout(() => state.arOpen && !sheetOpen() && startCoach(), 700);
 }
@@ -647,6 +671,7 @@ function closeRoom() {
   stopMotion();
   showMotionPill(false);
   disposeAudio();
+  letSleep();
   void endXr();
   stopCoach();
   closeGlassPanel();
@@ -1014,9 +1039,24 @@ function bindStage() {
     },
   });
 
-  $("#arVideo")?.addEventListener("loadedmetadata", () => {
-    measureStage();
-    invalidate();
+  // The camera picture changes shape when the phone turns. Lay the room out again when it does.
+  const video = $("#arVideo");
+  for (const type of ["loadedmetadata", "resize"]) {
+    video?.addEventListener(type, () => {
+      measureStage();
+      invalidate();
+    });
+  }
+  // A phone pauses the camera picture when the tab leaves the screen, and does not always start it again.
+  video?.addEventListener("pause", () => {
+    if (state.arOpen && state.mode === "live" && !document.hidden) setTimeout(() => void reviveCamera(), 250);
+  });
+  onCameraDrop(() => void reviveCamera());
+  window.addEventListener("pageshow", (e) => {
+    if (e.persisted) {
+      void reviveCamera();
+      keepAwake();
+    }
   });
 
   let resizeTimer = 0;
@@ -1031,8 +1071,13 @@ function bindStage() {
   window.addEventListener("resize", onResize);
   window.addEventListener("orientationchange", onResize);
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden) stopLoop();
-    else startLoop();
+    if (document.hidden) {
+      stopLoop();
+      return;
+    }
+    startLoop();
+    void reviveCamera();
+    keepAwake();
   });
 
   $("#hintLeft")?.addEventListener("click", () => followHint("left"));
@@ -1127,6 +1172,7 @@ function bindSettings() {
     setBattery: "batterySaver",
     setReduced: "reducedMotion",
     setContrast: "highContrast",
+    setKeepAwake: "keepAwake",
   };
   for (const [id, key] of Object.entries(toggles)) {
     document.getElementById(id)?.addEventListener("change", (e) => {
@@ -1153,6 +1199,11 @@ function bindSettings() {
       }
       if (key === "followFeed" && on) resetFeedSpot();
       if (key === "walkSafe" && !on) $("#arStage")?.classList.remove("is-walking");
+      if (key === "keepAwake") {
+        if (on) keepAwake();
+        else letSleep();
+        updatePulse();
+      }
     });
   }
   $("#momentSeconds")?.addEventListener("change", (e) => {

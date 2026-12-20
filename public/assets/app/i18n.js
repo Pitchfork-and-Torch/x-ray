@@ -55,6 +55,7 @@ export const I18N = {
     autoTint: "Bright-scene auto-tint",
     ghostMode: "Ghost mode",
     walkSafe: "Walk-safe chrome",
+    keepAwake: "Keep the screen awake",
     followFeed: "Keep the feed in reach",
     insights: "Insight bubbles",
     battery: "Battery saver",
