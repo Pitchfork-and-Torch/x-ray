@@ -1,5 +1,62 @@
 # Changelog
 
+## 4.2.0 - Daylight (2026-12-20)
+
+See the world through your feed, and put your real feed in it. Codename stays Grounded Reality.
+
+### See-through glass
+
+- The Glass blend slider now does what it says. It runs from ultra-clear (10%) to rich frost (85%) and starts at 40%. In 4.1.0 cards started at 72% and bright scenes pushed them darker whatever the slider said.
+- Text shadow: a crisp dark edge behind words, handles, counts, and icons. Posts stay sharp over bright concrete on clear glass, without the card turning into a dark box. The edge strengthens as the scene brightens and the glass thins. On by default.
+- Bright-scene auto-tint is now a setting, off by default. With Text shadow on it only nudges the glass; with Text shadow off it darkens until the glass alone carries the text, as 4.1.0 did.
+- Ghost mode: no glass at all, posts float as text. One tap on the GHOST chip, or G.
+- A Glass button in the room's tools opens the slider and the three toggles without leaving the room. Settings has the same controls, and the two stay in step.
+- Clear glass drops its blur, so the world behind a card is sharp, not smeared. Stills and Moments are drawn the same way as the screen.
+- High contrast still gives nearly solid cards for harsh light. Turning Ghost mode on turns it off.
+
+### Live X
+
+- Sign in with X and your own home timeline hangs in the room, newest first. Connect X is on the landing page; Live X is a third source in Feed Bay.
+- Posts show profile pictures, verified marks, photos and video posters, quoted posts, "Replying to" and "reposted" lines, and reply, repost, and like counts. Tap a post for Open on X.
+- Pull down at the top for new posts. Older posts load as you scroll, up to 240. A Top button appears a few screens down.
+- Live posts can be pinned like any card, and a pinned live post can be saved in a place.
+- Read-only. X-Ray asks X for `tweet.read`, `users.read`, and `offline.access`. It cannot post, like, follow, or read messages.
+- The sign-in never reaches page scripts. It lives in an encrypted, `HttpOnly; Secure; SameSite=Lax` cookie. The browser talks only to this site's own `/api/x/` endpoints, which ask X and pass the timeline through without storing it. Pictures load from X's image servers, the only outside image hosts the Content Security Policy allows.
+- The last timeline is kept on the device so the room opens at once, and is removed on sign-out. Sign-out also asks X to revoke the session.
+- When X asks for a pause, the room says when to try again. When the sign-in has ended, it says so and offers to sign in again.
+- Off until the site owner sets it up. Until then Connect X explains what is needed, and Demo Reality, Feed Bay, Places, and Shared Reality work as before. Guests never contact X.
+- Setup is `X_CLIENT_ID`, `X_SESSION_SECRET`, and optionally `X_CLIENT_SECRET` in Cloudflare Pages, and the callback URL `https://x-ray.jonbailey.xyz/api/x/callback` in the X Developer Portal. See `docs/X_OAUTH_SETUP.md`.
+
+### Walking
+
+- The live camera comes back by itself after the tab was away, a call came in, or another app took the lens. If it cannot, the room drops to a demo scene and says so, instead of showing a frozen picture.
+- Cameras that refuse the preferred size are asked again more loosely.
+- The room lays itself out again when the camera picture changes shape, as when the phone turns.
+- The screen stays awake while the room is open. Settings: Keep the screen awake. Local Pulse shows whether it is held.
+
+### Releases and caching
+
+- Fixed for good: a cache between the server and the phone could hand a new page an old module, and the app stopped at the first import that no longer matched. 4.1.0 needed a manual cache purge to start.
+- The site is now built before it ships (`scripts/build.mjs`, no dependencies, no bundling). The stylesheet and every module go in a folder named after the release and a fingerprint of their contents, such as `/assets/r/4.2.0-1a2b3c4d5e/`. The page names that folder and the modules find each other inside it, so a page can only load the code it was built with.
+- Release files are served `immutable` for a year. The page, `/sw.js`, and `/VERSION` are always asked for again.
+- The service worker is registered per build. It answers release files from its saved copy, fetches the page fresh, drops older builds, and never intercepts or saves `/api/`.
+- A page left open offers Reload when a newer release ships.
+- A saved page that outlives its release reloads itself once. Pages saved by 4.1.0 and earlier get the same treatment.
+- A missing file is now answered with a real 404 page, never with the app page.
+- Deploy Pages runs the checks, builds, and deploys `dist/` together with `functions/`. `deploy.ps1` does the same.
+
+### Under the hood
+
+- `functions/api/x/`: `login` (also `auth`), `callback`, `me` (also `status`), `feed`, and `logout`, as Cloudflare Pages Functions. OAuth 2.0 authorization code with PKCE (S256). Cookies are sealed with AES-256-GCM under a key derived from `X_SESSION_SECRET`. Access tokens renew by themselves.
+- The preview server runs the same endpoints. `--mock-x` switches them on against a stand-in for X, and `--dist` serves the built site with its real caching headers.
+- New checks: sign-in and token handling, timeline to room cards, the browser side of Live X, the glass model, the built site and its service worker, and a walk through the built site in headless Chrome at 390 x 844 with a stand-in camera. `node scripts/test_all.mjs` runs everything, and a Test workflow runs it on every pull request.
+- Removed the unused `public/assets/app.js`.
+
+### Known gaps
+
+- The share image (`og.jpg`) still shows the 4.0.1 artwork and its old line about X.
+- Live X shows the first picture or poster of a video; video does not play in the room. Open on X plays it.
+
 ## 4.1.0 - Steady Horizon (2026-12-20)
 
 The room holds still, reads clearly, and is easier to use with one thumb. Codename stays Grounded Reality.

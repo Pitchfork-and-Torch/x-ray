@@ -3,7 +3,7 @@
    Each release keeps its code in a folder of its own (/assets/r/<build>/), so a
    page can only ever be handed the modules it was built with. Pages are fetched
    fresh when the network answers and come from the saved copy when it does not. */
-const CACHE = "xray-v4.1.0";
+const CACHE = "xray-v4.2.0";
 /* Stamped by scripts/build.mjs. "dev" means the files are served straight from public/. */
 const BUILD = "dev";
 const CODE_ROOT = BUILD === "dev" ? "/assets/" : `/assets/r/${BUILD}/`;

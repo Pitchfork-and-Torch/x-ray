@@ -79,7 +79,7 @@ import {
 } from "./features/places-ui.js";
 import { bindGlass, closeGlassPanel, syncGlass, toggleGhost, toggleGlassPanel } from "./features/glass-ui.js";
 import { bindFeedBay, importedCount, openFeedBay, refreshFeedBay, setFeedSource, setFilter } from "./features/feed-ui.js";
-import { bindLive, finishSignIn, liveOnOpen, liveReady, rememberLivePin } from "./features/x-ui.js";
+import { bindLive, connectX, finishSignIn, liveOnOpen, liveReady, rememberLivePin } from "./features/x-ui.js";
 import {
   bindRoom,
   burst,
@@ -173,6 +173,8 @@ function updatePulse() {
   set(".pulse-lock", state.xrOn ? "WEBXR" : $("#lockBadge")?.textContent || tr("lockScroll"));
   set(".pulse-compass", !worldActive() ? "not in use" : Number.isFinite(northOffset()) ? "found" : "not found yet");
   set(".pulse-feed", feedLabel());
+  const who = state.x.user && state.x.user.username ? `signed in as @${state.x.user.username}` : "signed in";
+  set(".pulse-x", { "signed-in": who, unconfigured: "not switched on for this site", offline: "offline" }[state.x.status] || "not signed in");
   set(".pulse-places", state.place ? `${state.placesCount} (open: ${state.place.name})` : String(state.placesCount));
   set(".pulse-gallery", String(state.galleryCount || 0));
   set(".pulse-room", state.room.id ? `${state.room.id} (${state.room.phase})` : "none");
@@ -1339,6 +1341,11 @@ async function applyDeepLinks() {
     void joinByCode(room);
   }
 
+  if (params.get("connect") === "x") {
+    // Signed in: the live timeline opens in the room. Otherwise the sheet explains sign-in.
+    void connectX();
+    acted = true;
+  }
   if (params.get("whatsnew") === "1") {
     openSheet("whatsNewSheet");
     acted = true;
@@ -1495,9 +1502,9 @@ async function init() {
   startOfflineShell();
 
   // Tell returning visitors what changed, once. New visitors go straight to the room.
-  if (!state.settings.seenWhatsNew410) {
+  if (!state.settings.seenWhatsNew420) {
     const show = state.returning && !acted;
-    state.settings.seenWhatsNew410 = true;
+    state.settings.seenWhatsNew420 = true;
     saveSettings();
     if (show) {
       setTimeout(() => {

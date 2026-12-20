@@ -1,5 +1,5 @@
 /* X-Ray v4 app state */
-export const VERSION = "4.1.0";
+export const VERSION = "4.2.0";
 
 export const STORAGE_KEY = "xray-v3-settings";
 export const LOCALE_KEY = "xray-v3-locale";
@@ -40,7 +40,6 @@ export const state = {
     seenWhatsNew400: false,
     seenOnboarding: false,
     seenOnboarding400: false,
-    seenWhatsNew410: false,
     seenCoach410: false,
     seenWhatsNew420: false,
     followFeed: true,

@@ -16,6 +16,11 @@ const files = {
 };
 const html = fs.readFileSync(path.join(root, "public/index.html"), "utf8");
 const fails = [];
+if (fs.readFileSync(path.join(root, "public/VERSION"), "utf8").trim() !== version) fails.push("public/VERSION");
+if (!fs.readFileSync(path.join(root, "README.md"), "utf8").startsWith("# X-Ray " + version + " ")) fails.push("README title");
+if (!fs.readFileSync(path.join(root, "CHANGELOG.md"), "utf8").includes("\n## " + version + " - ")) fails.push("CHANGELOG entry");
+if (!html.includes("<h3>v" + version + " - ")) fails.push("on-page changelog");
+if (html.split("?v=").slice(1).some((rest) => !rest.startsWith(version))) fails.push("a ?v= stamp with another version");
 if (!html.includes("og.jpg?v=" + version)) fails.push("og cache-bust");
 if (!html.includes("X-Ray " + version + " - Grounded Reality")) fails.push("title");
 if (!html.includes('id="pulse-panel"')) fails.push("pulse panel");
