@@ -129,6 +129,8 @@ export function slimCard(card) {
     plane: card.plane === "near" || card.plane === "far" ? card.plane : "mid",
     handle: String(card.handle || "").slice(0, 40),
     body: String(card.body || "").slice(0, 180),
+    // Whether the card holds a spot in the room. Notes always do.
+    pinned: card.pinned === true || card.source === "note",
   };
 }
 
@@ -178,7 +180,7 @@ export function buildNoteShare(peerId, card) {
     v: 4,
     type: "note",
     peerId: String(peerId || ""),
-    cards: [slimCard(card)],
+    cards: [{ ...slimCard(card), pinned: true }],
     t: Date.now(),
   };
 }
@@ -205,6 +207,7 @@ export function ghostsFromMessage(msg) {
     el: Number(card.el || 0),
     plane: card.plane || "mid",
     theme: "default",
+    pinned: card.pinned === true || (msg && msg.type === "note"),
   }));
 }
 

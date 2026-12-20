@@ -1,13 +1,17 @@
 /**
- * Shared Reality 2.0 - data-channel only.
- * Signaling: optional Worker (SIGNAL_URL) + BroadcastChannel same-tab fallback.
+ * Shared Reality transport. Data only: pins, handles, reactions.
+ *
+ * Two browsers pair over a WebRTC data channel. The signaling service only
+ * relays the connection handshake (SDP and ICE). Tabs in the same browser can
+ * also pair over BroadcastChannel when signaling is unreachable.
+ * No camera or microphone track is ever added to the connection.
  */
 import { state } from "./state.js";
 
-// Override via window.__XRAY_SIGNAL__ or meta tag if deployed
+// Override via window.__XRAY_SIGNAL__ or the xray-signal meta tag.
 export function signalBase() {
-  if (typeof window !== "undefined" && window.__XRAY_SIGNAL__) return window.__XRAY_SIGNAL__;
-  const meta = document.querySelector('meta[name="xray-signal"]');
+  if (typeof window !== "undefined" && window.__XRAY_SIGNAL__) return String(window.__XRAY_SIGNAL__).replace(/\/$/, "");
+  const meta = typeof document !== "undefined" ? document.querySelector('meta[name="xray-signal"]') : null;
   if (meta?.content) return meta.content.replace(/\/$/, "");
   return "https://xray-signal.jonbailey.xyz";
 }
@@ -17,14 +21,29 @@ const ICE = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.goo
 export const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_RE = /^[A-HJ-NP-Z2-9]{4,8}$/;
 
+const POLL_FAST = 1200;
+const POLL_SLOW = 3000;
+const SLOW_AFTER = 60_000;
+const ROOM_TTL = 2 * 60 * 60 * 1000;
+const CONNECT_TIMEOUT = 25_000;
+const DEDUPE_WINDOW = 4000;
+
 let pc = null;
 let dc = null;
-let pollTimer = 0;
 let bc = null;
 let peerId = randomPeerId();
+let session = 0;
+let pollTimer = 0;
+let pollBusy = false;
 let pollSince = 0;
+let startedAt = 0;
+let connectTimer = 0;
+let answered = false;
+let pendingIce = [];
 let signalLive = false;
 let onDcOpen = null;
+let handlers = { onMessage: null, onStatus: null };
+let seen = new Map();
 
 export function getPeerId() {
   return peerId;
@@ -35,12 +54,57 @@ export function setRoomOpenHandler(fn) {
 }
 
 function blankRoom() {
-  return { id: null, role: null, peers: [], connected: false, channel: "off", peerCount: 0 };
+  return {
+    id: null,
+    role: null,
+    peers: [],
+    connected: false,
+    channel: "off",
+    peerCount: 0,
+    phase: "idle",
+    signalOk: false,
+  };
 }
 
 export function parseRoomId(raw) {
   const id = String(raw || "").trim().toUpperCase();
   return ROOM_RE.test(id) ? id : null;
+}
+
+/** Accept a bare code, a code typed with spaces or dashes, or a pasted invite link. */
+export function roomIdFromInput(raw) {
+  let text = String(raw || "").trim();
+  const link = text.match(/[?&]room=([^&#\s]+)/i);
+  if (link) {
+    try {
+      text = decodeURIComponent(link[1]);
+    } catch (_) {
+      text = link[1];
+    }
+  }
+  return parseRoomId(text.replace(/[\s-]+/g, ""));
+}
+
+/** A short line for each connection phase, for the room sheet and the chip. */
+export function phaseLabel(phase, role) {
+  switch (phase) {
+    case "signaling":
+      return role === "guest" ? "Finding the room..." : "Opening a room...";
+    case "waiting":
+      return "Waiting for the other device";
+    case "connecting":
+      return "Connecting...";
+    case "live":
+      return "Connected";
+    case "local":
+      return "Connected in this browser";
+    case "lost":
+      return "Connection dropped";
+    case "failed":
+      return "Could not connect";
+    default:
+      return "";
+  }
 }
 
 function randomPeerId() {
@@ -59,7 +123,7 @@ function code6() {
   return s;
 }
 
-/** Worker up + offer -> webrtc. 404 -> fail. Network/offline -> same-tab BroadcastChannel. */
+/** Worker up + offer -> webrtc. 404 -> fail. Network/offline -> same-browser BroadcastChannel. */
 export function joinSignalPath(result) {
   if (!result) return "local";
   if (result.ok && result.data && result.data.offer) return "offer";
@@ -99,197 +163,333 @@ export function isSignalLive() {
   return signalLive;
 }
 
-function setupPc(onMessage, onStatus) {
+function setPhase(phase) {
+  if (!state.room.id || state.room.phase === phase) return;
+  state.room.phase = phase;
+  state.room.connected = phase === "live" || phase === "local";
+  if (phase === "live") state.room.channel = "dc";
+  else if (phase === "local") state.room.channel = "bc";
+  else if (phase === "waiting" || phase === "connecting" || phase === "signaling") state.room.channel = "waiting";
+  else state.room.channel = "off";
+  if (phase === "live" || phase === "local" || phase === "failed") clearTimeout(connectTimer);
+  if (phase === "live") stopPolling();
+  try {
+    handlers.onStatus?.(phase);
+  } catch (_) {}
+}
+
+function armConnectTimeout(mine) {
+  clearTimeout(connectTimer);
+  connectTimer = setTimeout(() => {
+    if (mine !== session) return;
+    if (state.room.phase === "connecting") setPhase("failed");
+  }, CONNECT_TIMEOUT);
+}
+
+function setupPc(mine) {
   pc = new RTCPeerConnection({ iceServers: ICE });
-  pc.onicecandidate = async (ev) => {
-    if (!ev.candidate || !state.room.id) return;
-    const payload = {
-      type: "ice",
-      from: peerId,
-      candidate: ev.candidate.toJSON(),
-    };
-    await signalFetch(`/rooms/${state.room.id}/signal`, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    bc?.postMessage(payload);
+  pc.onicecandidate = (ev) => {
+    if (!ev.candidate || mine !== session || !state.room.id) return;
+    const payload = { type: "ice", from: peerId, candidate: ev.candidate.toJSON() };
+    void signalFetch(`/rooms/${state.room.id}/signal`, { method: "POST", body: JSON.stringify(payload) });
+    try {
+      bc?.postMessage(payload);
+    } catch (_) {}
   };
   pc.onconnectionstatechange = () => {
-    state.room.connected = pc.connectionState === "connected";
-    onStatus?.(pc.connectionState);
+    if (mine !== session || !pc) return;
+    const s = pc.connectionState;
+    if (s === "failed" && state.room.phase !== "local") setPhase("failed");
+    else if (s === "disconnected" && state.room.phase === "live") setPhase("lost");
+    else if (s === "connected" && dc && dc.readyState === "open") setPhase("live");
   };
   return pc;
 }
 
-function wireDc(channel, onMessage) {
+function wireDc(channel, mine) {
   dc = channel;
   dc.onopen = () => {
-    state.room.connected = true;
-    state.room.channel = "dc";
-    send({
-      v: 4,
-      type: "presence",
-      peerId,
-      handles: (state.settings.handles || "").split(/[,;\s]+/).filter(Boolean),
-      t: Date.now(),
-    });
+    if (mine !== session) return;
+    setPhase("live");
     try {
       onDcOpen?.();
     } catch (_) {}
   };
+  dc.onclose = () => {
+    if (mine !== session) return;
+    if (state.room.phase === "live") setPhase("lost");
+  };
   dc.onmessage = (ev) => {
-    try {
-      const msg = JSON.parse(ev.data);
-      onMessage?.(msg);
-    } catch (_) {}
+    if (mine !== session) return;
+    deliver(ev.data);
   };
 }
 
+/** Hand a message to the app once, even if it arrived over both transports. */
+function deliver(raw) {
+  const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+  const now = Date.now();
+  for (const [key, at] of seen) if (now - at > DEDUPE_WINDOW) seen.delete(key);
+  if (seen.has(text)) return;
+  seen.set(text, now);
+  let msg;
+  try {
+    msg = typeof raw === "string" ? JSON.parse(raw) : raw;
+  } catch (_) {
+    return;
+  }
+  try {
+    handlers.onMessage?.(msg);
+  } catch (_) {}
+}
+
+/** Send an app message to the peer. Returns true when a transport took it. */
 export function send(obj) {
-  let viaDc = false;
   if (dc && dc.readyState === "open") {
-    dc.send(JSON.stringify(obj));
-    viaDc = true;
-    state.room.channel = "dc";
+    try {
+      dc.send(JSON.stringify(obj));
+      return true;
+    } catch (_) {}
   }
   if (bc) {
-    bc.postMessage({ type: "dc", payload: obj });
-    if (!viaDc && state.room.channel !== "dc") state.room.channel = "bc";
+    try {
+      bc.postMessage({ type: "dc", from: peerId, payload: obj });
+      return true;
+    } catch (_) {}
   }
+  return false;
+}
+
+async function addIce(candidate) {
+  if (!pc) return;
+  if (!pc.remoteDescription) {
+    pendingIce.push(candidate);
+    return;
+  }
+  try {
+    await pc.addIceCandidate(candidate);
+  } catch (_) {}
+}
+
+async function flushIce() {
+  const list = pendingIce;
+  pendingIce = [];
+  for (const candidate of list) {
+    try {
+      await pc.addIceCandidate(candidate);
+    } catch (_) {}
+  }
+}
+
+async function acceptAnswer(sdp, mine) {
+  if (answered || !pc || mine !== session) return;
+  answered = true;
+  try {
+    await pc.setRemoteDescription(sdp);
+  } catch (_) {
+    answered = false;
+    return;
+  }
+  if (mine !== session) return;
+  setPhase("connecting");
+  armConnectTimeout(mine);
+  await flushIce();
+}
+
+async function answerOffer(sdp, mine) {
+  if (answered || !pc || mine !== session) return null;
+  answered = true;
+  try {
+    await pc.setRemoteDescription(sdp);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+  } catch (_) {
+    answered = false;
+    return null;
+  }
+  if (mine !== session) return null;
+  setPhase("connecting");
+  armConnectTimeout(mine);
+  await flushIce();
+  return pc.localDescription;
+}
+
+async function handleSignal(msg, mine) {
+  if (!msg || !pc || mine !== session) return;
+  if (msg.from && msg.from === peerId) return;
+  const isHost = state.room.role === "host";
+
+  if (msg.type === "dc" && msg.payload) {
+    if (state.room.phase !== "live") setPhase("local");
+    deliver(msg.payload);
+    return;
+  }
+  if (msg.type === "answer" && msg.sdp && isHost) {
+    await acceptAnswer(msg.sdp, mine);
+    return;
+  }
+  if (msg.type === "offer" && msg.sdp && !isHost) {
+    const answer = await answerOffer(msg.sdp, mine);
+    if (answer) {
+      const payload = { type: "answer", from: peerId, sdp: answer };
+      void signalFetch(`/rooms/${state.room.id}/signal`, { method: "POST", body: JSON.stringify(payload) });
+      try {
+        bc?.postMessage(payload);
+      } catch (_) {}
+    }
+    return;
+  }
+  if (msg.type === "ice" && msg.candidate) {
+    await addIce(msg.candidate);
+    return;
+  }
+  if (msg.type === "join" && isHost && pc.localDescription && !answered) {
+    try {
+      bc?.postMessage({ type: "offer", from: peerId, sdp: pc.localDescription });
+    } catch (_) {}
+  }
+}
+
+function stopPolling() {
+  clearTimeout(pollTimer);
+  pollTimer = 0;
+}
+
+function schedulePoll(mine) {
+  stopPolling();
+  if (mine !== session || !state.room.id) return;
+  const age = Date.now() - startedAt;
+  if (age > ROOM_TTL) {
+    if (state.room.phase !== "live" && state.room.phase !== "local") setPhase("failed");
+    return;
+  }
+  if (state.room.phase === "live" || state.room.phase === "failed") return;
+  pollTimer = setTimeout(() => void pollOnce(mine), age > SLOW_AFTER ? POLL_SLOW : POLL_FAST);
+}
+
+async function pollOnce(mine) {
+  if (mine !== session || !state.room.id || pollBusy) return;
+  if (typeof document !== "undefined" && document.hidden) {
+    schedulePoll(mine);
+    return;
+  }
+  pollBusy = true;
+  try {
+    const id = state.room.id;
+    if (state.room.role === "host" && !answered) {
+      const room = await signalFetch(`/rooms/${id}`);
+      if (mine !== session) return;
+      if (room.ok && room.data?.answer) await acceptAnswer(room.data.answer, mine);
+    }
+    const polled = await signalFetch(`/rooms/${id}/poll?peer=${encodeURIComponent(peerId)}&since=${pollSince}`);
+    if (mine !== session) return;
+    const data = polled.ok ? polled.data : null;
+    if (data?.messages) {
+      if (typeof data.cursor === "number" && data.cursor > pollSince) pollSince = data.cursor;
+      for (const msg of data.messages) {
+        const t = Number(msg.t || 0);
+        if (t > pollSince) pollSince = t;
+        await handleSignal(msg, mine);
+      }
+    }
+  } finally {
+    pollBusy = false;
+    schedulePoll(mine);
+  }
+}
+
+function begin(id, role, onMessage, onStatus) {
+  session += 1;
+  const mine = session;
+  handlers = { onMessage, onStatus };
+  peerId = randomPeerId();
+  pollSince = 0;
+  answered = false;
+  pendingIce = [];
+  seen = new Map();
+  startedAt = Date.now();
+  state.room = { ...blankRoom(), id, role, phase: "signaling", channel: "waiting" };
+  try {
+    bc = new BroadcastChannel("xray-room-" + id);
+    bc.onmessage = (ev) => void handleSignal(ev.data, mine);
+  } catch (_) {
+    bc = null;
+  }
+  setupPc(mine);
+  return mine;
 }
 
 export async function createRoom(onMessage, onStatus) {
   await leaveRoom();
+  if (typeof RTCPeerConnection === "undefined") throw new Error("unsupported");
   const id = code6();
-  state.room = { id, role: "host", peers: [], connected: false, channel: "waiting", peerCount: 0 };
-  peerId = randomPeerId();
-  pollSince = 0;
-
-  bc = new BroadcastChannel("xray-room-" + id);
-  bc.onmessage = (ev) => handleSignal(ev.data, onMessage, onStatus, true);
-
-  setupPc(onMessage, onStatus);
-  wireDc(pc.createDataChannel("xray", { ordered: true }), onMessage);
+  const mine = begin(id, "host", onMessage, onStatus);
+  wireDc(pc.createDataChannel("xray", { ordered: true }), mine);
 
   const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
   const created = await signalFetch(`/rooms/${id}`, {
     method: "PUT",
-    body: JSON.stringify({ offer, host: peerId }),
+    body: JSON.stringify({ offer: pc.localDescription, host: peerId }),
   });
-  await pc.setLocalDescription(offer);
-  // polling for answer even if create soft-failed (local BC still works)
-  pollTimer = setInterval(() => pollSignals(onMessage, onStatus), 1200);
-
-  return {
-    id,
-    inviteUrl: `${location.origin}/?room=${id}`,
-    signalOk: !!(created.ok && created.data && created.data.ok),
-  };
+  if (mine !== session) throw new Error("cancelled");
+  const signalOk = !!(created.ok && created.data && created.data.ok);
+  state.room.signalOk = signalOk;
+  signalLive = signalOk || signalLive;
+  setPhase("waiting");
+  schedulePoll(mine);
+  return { id, inviteUrl: roomInviteUrl(), signalOk };
 }
 
-export async function joinRoom(id, onMessage, onStatus) {
+export async function joinRoom(rawId, onMessage, onStatus) {
   await leaveRoom();
-  id = parseRoomId(id);
+  const id = roomIdFromInput(rawId);
   if (!id) throw new Error("bad-id");
-  state.room = { id, role: "guest", peers: [], connected: false, channel: "waiting", peerCount: 0 };
-  peerId = randomPeerId();
-  pollSince = 0;
-
-  bc = new BroadcastChannel("xray-room-" + id);
-  bc.onmessage = (ev) => handleSignal(ev.data, onMessage, onStatus, false);
-
-  setupPc(onMessage, onStatus);
-  pc.ondatachannel = (ev) => wireDc(ev.channel, onMessage);
+  if (typeof RTCPeerConnection === "undefined") throw new Error("unsupported");
+  const mine = begin(id, "guest", onMessage, onStatus);
+  pc.ondatachannel = (ev) => wireDc(ev.channel, mine);
 
   const room = await signalFetch(`/rooms/${id}`);
+  if (mine !== session) throw new Error("cancelled");
   const path = joinSignalPath(room);
   if (path === "missing") {
     await leaveRoom();
     throw new Error("not-found");
   }
+  if (path === "offer" && room.data.answer) {
+    await leaveRoom();
+    throw new Error("full");
+  }
   if (path === "offer") {
-    await pc.setRemoteDescription(room.data.offer);
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
+    state.room.signalOk = true;
+    const answer = await answerOffer(room.data.offer, mine);
+    if (mine !== session) throw new Error("cancelled");
+    if (!answer) {
+      await leaveRoom();
+      throw new Error("handshake");
+    }
     await signalFetch(`/rooms/${id}/signal`, {
       method: "POST",
-      body: JSON.stringify({ type: "answer", from: peerId, sdp: pc.localDescription }),
+      body: JSON.stringify({ type: "answer", from: peerId, sdp: answer }),
     });
   } else {
-    // Worker down or KV-offline: same-tab BroadcastChannel still works
-    bc.postMessage({ type: "join", from: peerId });
-  }
-
-  pollTimer = setInterval(() => pollSignals(onMessage, onStatus), 1200);
-  return { id };
-}
-
-async function pollSignals(onMessage, onStatus) {
-  if (!state.room.id) return;
-  if (state.room.role === "host" && pc && !pc.currentRemoteDescription) {
-    const room = await signalFetch(`/rooms/${state.room.id}`);
-    if (room.ok && room.data?.answer) {
-      await handleSignal(
-        { type: "answer", from: "signal", sdp: room.data.answer, t: Date.now() },
-        onMessage,
-        onStatus,
-        true,
-      );
-    }
-  }
-  const polled = await signalFetch(
-    `/rooms/${state.room.id}/poll?peer=${encodeURIComponent(peerId)}&since=${pollSince}`,
-  );
-  const data = polled.ok ? polled.data : null;
-  if (!data?.messages) return;
-  if (typeof data.cursor === "number" && data.cursor > pollSince) {
-    pollSince = data.cursor;
-  }
-  for (const msg of data.messages) {
-    const t = Number(msg.t || 0);
-    if (t > pollSince) pollSince = t;
-    await handleSignal(msg, onMessage, onStatus, state.room.role === "host");
-  }
-}
-
-async function handleSignal(msg, onMessage, onStatus, isHost) {
-  if (!msg || !pc) return;
-  if (msg.type === "dc" && msg.payload) {
-    if (state.room.channel !== "dc") state.room.channel = "bc";
-    onMessage?.(msg.payload);
-    return;
-  }
-  if (msg.from === peerId) return;
-
-  if (msg.type === "answer" && msg.sdp && isHost) {
-    if (!pc.currentRemoteDescription) {
-      await pc.setRemoteDescription(msg.sdp);
-    }
-  }
-  if (msg.type === "offer" && msg.sdp && !isHost) {
-    await pc.setRemoteDescription(msg.sdp);
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    await signalFetch(`/rooms/${state.room.id}/signal`, {
-      method: "POST",
-      body: JSON.stringify({ type: "answer", from: peerId, sdp: pc.localDescription }),
-    });
-    bc?.postMessage({ type: "answer", from: peerId, sdp: pc.localDescription });
-  }
-  if (msg.type === "ice" && msg.candidate) {
+    // Signaling is unreachable. A host tab in this same browser can still answer.
+    setPhase("waiting");
     try {
-      await pc.addIceCandidate(msg.candidate);
+      bc?.postMessage({ type: "join", from: peerId });
     } catch (_) {}
   }
-  if (msg.type === "join" && isHost && pc.localDescription) {
-    bc?.postMessage({ type: "offer", from: peerId, sdp: pc.localDescription });
-  }
+  if (mine !== session) throw new Error("cancelled");
+  schedulePoll(mine);
+  return { id, signalOk: path === "offer" };
 }
 
 export async function leaveRoom() {
-  clearInterval(pollTimer);
-  pollTimer = 0;
+  session += 1;
+  stopPolling();
+  clearTimeout(connectTimer);
   try {
+    if (dc) dc.onclose = null;
     dc?.close();
   } catch (_) {}
   try {
@@ -302,10 +502,13 @@ export async function leaveRoom() {
   pc = null;
   bc = null;
   pollSince = 0;
+  pendingIce = [];
+  answered = false;
+  handlers = { onMessage: null, onStatus: null };
   state.room = blankRoom();
 }
 
 export function roomInviteUrl() {
-  if (!state.room.id) return "";
+  if (!state.room.id || typeof location === "undefined") return "";
   return `${location.origin}/?room=${state.room.id}`;
 }
