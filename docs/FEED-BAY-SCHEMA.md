@@ -28,7 +28,10 @@ Rules:
 - Pastes over 400 KB are rejected.
 - At most 80 cards are kept.
 - Archive files shaped like `window.YTD.tweets.part0 = [ ... ]` are parsed locally. `tweet.full_text` becomes `body`.
-- Markdown lines look like `- @handle: text`.
+- Markdown lines look like `- @handle: text`. Numbered items, a bare `@handle: text` line, and a `## @handle` heading with the text on the lines below it also work. A bullet with no handle becomes a card from `@import`.
+- In NDJSON, a line that cannot be read is skipped and counted. The rest of the file still imports.
+- `&amp;`, `&quot;`, `&#39;`, `&lt;`, and `&gt;` in text are decoded, unless that would spell out a tag.
+- `likes` and `reposts` are kept as whole numbers, zero or more.
 - Export downloads JSON. The host does not receive the file.
 - Vectors still only stamp handle labels onto the active feed.
 

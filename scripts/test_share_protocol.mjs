@@ -10,6 +10,10 @@ const {
   buildAnchors,
   buildPresence,
   buildReaction,
+  buildBye,
+  buildNoteShare,
+  slimCard,
+  safeShare,
   ghostsFromMessage,
   MAX_SHARE_BYTES,
 } = mod;
@@ -76,6 +80,40 @@ const dirtyV3 = parseShare({ v: 3, type: "presence", peerId: "old", handles: ["@
 ok(dirtyV3.ok && dirtyV3.compat === 3, "v3 dirty presence");
 ok(!Object.prototype.hasOwnProperty.call(dirtyV3.msg, "token"), "v3 extra dropped");
 ok(dirtyV3.msg.handles[0] === "@a" && dirtyV3.msg.t === 1, "v3 handles kept");
+
+// A card says whether it holds a spot in the room, and nothing else about itself.
+ok(slimCard({ id: "a", pinned: true }).pinned === true, "pinned kept");
+ok(slimCard({ id: "a", pinned: "yes" }).pinned === false, "pinned must be a real boolean");
+ok(slimCard({ id: "a", source: "note" }).pinned === true, "a note always holds a spot");
+ok(
+  Object.keys(slimCard({ id: "a", name: "Ada", likes: 9, source: "owned", theme: "rio", insight: "x" })).sort().join() ===
+    "az,body,el,handle,id,pinned,plane",
+  "a card carries only its allow-listed fields",
+);
+ok(slimCard({ id: "a", body: "y".repeat(500) }).body.length === 180, "body clipped to 180");
+
+const pinnedRound = parseShare(
+  buildAnchors({ peerId: "h", origin: {}, cards: [{ id: "a", az: 1, el: 2, handle: "@a", body: "hi", pinned: true }] }),
+);
+ok(pinnedRound.ok && pinnedRound.msg.cards[0].pinned === true, "pinned survives the wire");
+ok(ghostsFromMessage(pinnedRound.msg)[0].pinned === true, "ghost keeps pinned");
+
+const bye = parseShare(buildBye("p9"));
+ok(bye.ok && bye.msg.type === "bye" && bye.msg.peerId === "p9", "bye");
+ok(Object.keys(bye.msg).sort().join() === "peerId,t,type,v", "bye carries nothing else");
+ok(
+  Object.keys(parseShare({ v: 4, type: "bye", peerId: "p", cards: [{ id: "x" }], note: "hi" }).msg).sort().join() ===
+    "peerId,t,type,v",
+  "bye drops extras",
+);
+
+const noteShare = parseShare(buildNoteShare("p3", { id: "n1", az: 3, el: 4, handle: "@local", body: "milk", source: "note" }));
+ok(noteShare.ok && noteShare.msg.type === "note" && noteShare.msg.cards[0].body === "milk", "note share");
+ok(noteShare.msg.cards[0].pinned === true, "shared note holds a spot");
+
+if (typeof safeShare === "function") {
+  ok(safeShare({ v: 4, type: "anchor", peerId: "p", video: "frame" }) == null, "safeShare refuses camera data");
+}
 
 if (fails.length) {
   console.error("FAIL", fails.join(", "));

@@ -10,18 +10,21 @@ export function stopCamera() {
     video.srcObject = null;
     video.hidden = true;
   }
-  const fb = document.getElementById("arFallback");
-  if (fb) fb.hidden = false;
 }
 
+/**
+ * Ask for the rear camera and show it on the stage. The stream is only ever
+ * attached to the on-page video element.
+ */
 export async function startCamera() {
   stopCamera();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     state.cameraPerm = "unsupported";
     return { ok: false, reason: "unsupported" };
   }
+  let stream;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
+    stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
         facingMode: { ideal: "environment" },
@@ -29,16 +32,22 @@ export async function startCamera() {
         height: { ideal: 720 },
       },
     });
-    state.stream = stream;
-    state.cameraPerm = "granted";
-    const video = document.getElementById("arVideo");
-    video.srcObject = stream;
-    video.hidden = false;
-    document.getElementById("arFallback").hidden = true;
-    await video.play().catch(() => {});
-    return { ok: true };
-  } catch (_) {
-    state.cameraPerm = "denied";
-    return { ok: false, reason: "denied" };
+  } catch (err) {
+    const name = err && err.name;
+    const missing = name === "NotFoundError" || name === "OverconstrainedError";
+    const busy = name === "NotReadableError" || name === "AbortError";
+    state.cameraPerm = missing ? "no camera" : busy ? "in use" : "denied";
+    return { ok: false, reason: missing ? "missing" : busy ? "busy" : "denied" };
   }
+  state.stream = stream;
+  state.cameraPerm = "granted";
+  const video = document.getElementById("arVideo");
+  if (!video) {
+    stopCamera();
+    return { ok: false, reason: "unsupported" };
+  }
+  video.srcObject = stream;
+  video.hidden = false;
+  await video.play().catch(() => {});
+  return { ok: true, stream };
 }

@@ -1,50 +1,56 @@
 /**
- * Device orientation feature detection + iOS Safari permission.
- * Emits raw yaw/pitch degrees via callback.
+ * Motion sensor stream. Readings never leave this module except through the
+ * callback, and nothing here touches the network.
+ *
+ * A browser can expose the orientation API on a machine with no sensors at all,
+ * so "started" only counts once a real reading arrives.
  */
+import { lookFromEuler, wrap180 } from "./pose.js";
+import { CircularMean } from "./filter.js";
 
-let listening = false;
-let lastCb = null;
+let sink = null;
+let bound = false;
+let session = 0;
+let firstReading = null;
+let relHeading = null;
+const north = new CircularMean(0.02, 20);
 
-function wrap180(deg) {
-  let d = deg % 360;
-  if (d > 180) d -= 360;
-  if (d < -180) d += 360;
-  return d;
+function screenAngle() {
+  if (typeof screen !== "undefined" && screen.orientation && typeof screen.orientation.angle === "number") {
+    return screen.orientation.angle;
+  }
+  return typeof window.orientation === "number" ? window.orientation : 0;
 }
 
-function onDeviceOrientation(e) {
-  if (!lastCb) return;
-  // alpha: z (0-360 compass-ish), beta: x (-180..180), gamma: y (-90..90)
-  if (e.alpha == null && e.beta == null) return;
-  const yaw = wrap180(e.alpha ?? 0);
-  const pitch = e.beta ?? 0;
-  lastCb({ yaw, pitch, source: "deviceorientation", absolute: !!e.absolute });
+function hasReading(e) {
+  return e && e.alpha != null && e.beta != null && e.gamma != null;
 }
 
-function onAbsoluteSensor(sensor) {
-  return () => {
-    if (!lastCb || !sensor.quaternion) return;
-    const [x, y, z, w] = sensor.quaternion;
-    // yaw (heading) and pitch from quaternion
-    const siny = 2 * (w * z + x * y);
-    const cosy = 1 - 2 * (y * y + z * z);
-    const yaw = (Math.atan2(siny, cosy) * 180) / Math.PI;
-    const sinp = 2 * (w * y - z * x);
-    const pitch =
-      Math.abs(sinp) >= 1
-        ? (Math.sign(sinp) * 90)
-        : (Math.asin(sinp) * 180) / Math.PI;
-    lastCb({ yaw: wrap180(yaw), pitch, source: "absolute", absolute: true });
-  };
+function onOrientation(e) {
+  if (!sink || !hasReading(e)) return;
+  const look = lookFromEuler(e.alpha, e.beta, e.gamma, screenAngle());
+  relHeading = look.heading;
+  if (e.absolute === true) north.add(0);
+  sink({ ...look, absolute: e.absolute === true, t: performance.now() });
+  if (firstReading) {
+    firstReading(true);
+    firstReading = null;
+  }
+}
+
+/**
+ * The compass stream is jumpier than the gyro stream, so it never drives the view.
+ * It only teaches us, slowly, how far the smooth stream is from north.
+ */
+function onAbsolute(e) {
+  if (!sink || !hasReading(e) || relHeading == null) return;
+  const look = lookFromEuler(e.alpha, e.beta, e.gamma, screenAngle());
+  if (look.pole) return;
+  north.add(wrap180(look.heading - relHeading));
 }
 
 export function orientationSupported() {
-  return (
-    typeof window !== "undefined" &&
-    ("DeviceOrientationEvent" in window ||
-      (typeof AbsoluteOrientationSensor !== "undefined"))
-  );
+  return typeof window !== "undefined" && "DeviceOrientationEvent" in window;
 }
 
 export function needsOrientationPermission() {
@@ -54,58 +60,74 @@ export function needsOrientationPermission() {
   );
 }
 
-/**
- * Request permission if needed, then start streaming orientation.
- * Must be called from a user gesture on iOS.
- */
-export async function startOrientation(onPose) {
-  lastCb = onPose;
-
-  if (typeof AbsoluteOrientationSensor !== "undefined") {
-    try {
-      const sensor = new AbsoluteOrientationSensor({ frequency: 60 });
-      sensor.addEventListener("reading", onAbsoluteSensor(sensor));
-      sensor.addEventListener("error", () => {
-        // fall through to deviceorientation
-        bindDeviceOrientation();
-      });
-      sensor.start();
-      listening = true;
-      return { ok: true, mode: "absolute" };
-    } catch (_) {
-      // continue
-    }
-  }
-
-  if (needsOrientationPermission()) {
-    try {
-      const res = await DeviceOrientationEvent.requestPermission();
-      if (res !== "granted") {
-        return { ok: false, reason: "denied" };
-      }
-    } catch (_) {
-      return { ok: false, reason: "denied" };
-    }
-  }
-
-  return bindDeviceOrientation();
+/** Phones and tablets have motion sensors. A desk machine with a mouse almost never does. */
+export function likelyHasMotionSensors() {
+  if (typeof window === "undefined") return false;
+  const coarse = window.matchMedia && window.matchMedia("(pointer: coarse)").matches;
+  return !!coarse || (navigator.maxTouchPoints || 0) > 0;
 }
 
-function bindDeviceOrientation() {
-  if (!("DeviceOrientationEvent" in window)) {
-    return { ok: false, reason: "unsupported" };
+/**
+ * Degrees to add to a sensor heading to get a compass heading, or null when
+ * this device has not shown a usable compass yet.
+ */
+export function northOffset() {
+  return north.value();
+}
+
+function unbind() {
+  if (!bound) return;
+  window.removeEventListener("deviceorientation", onOrientation, true);
+  window.removeEventListener("deviceorientationabsolute", onAbsolute, true);
+  bound = false;
+}
+
+/**
+ * Ask for permission where the browser wants that, then wait for a real reading.
+ * Call from a user gesture on iOS.
+ * Resolves { ok: true } or { ok: false, reason: "unsupported" | "denied" | "silent" }.
+ */
+export async function startOrientation(onLook, { timeout = 1500 } = {}) {
+  stopOrientation();
+  if (!orientationSupported()) return { ok: false, reason: "unsupported" };
+  const mine = ++session;
+
+  if (needsOrientationPermission()) {
+    let answer = "denied";
+    try {
+      answer = await DeviceOrientationEvent.requestPermission();
+    } catch (_) {
+      answer = "denied";
+    }
+    if (mine !== session) return { ok: false, reason: "cancelled" };
+    if (answer !== "granted") return { ok: false, reason: "denied" };
   }
-  if (!listening) {
-    window.addEventListener("deviceorientation", onDeviceOrientation, true);
-    listening = true;
+
+  sink = onLook;
+  window.addEventListener("deviceorientation", onOrientation, true);
+  window.addEventListener("deviceorientationabsolute", onAbsolute, true);
+  bound = true;
+
+  const heard = await new Promise((resolve) => {
+    firstReading = resolve;
+    setTimeout(() => resolve(false), timeout);
+  });
+  if (mine !== session) return { ok: false, reason: "cancelled" };
+  if (!heard) {
+    stopOrientation();
+    return { ok: false, reason: "silent" };
   }
-  return { ok: true, mode: "deviceorientation" };
+  return { ok: true };
 }
 
 export function stopOrientation() {
-  if (listening) {
-    window.removeEventListener("deviceorientation", onDeviceOrientation, true);
-    listening = false;
+  session++;
+  unbind();
+  if (firstReading) {
+    firstReading(false);
+    firstReading = null;
   }
-  lastCb = null;
+  sink = null;
+  relHeading = null;
+  north.reset();
 }

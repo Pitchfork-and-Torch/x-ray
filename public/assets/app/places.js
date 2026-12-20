@@ -61,6 +61,8 @@ export function serializePlace(input, now = Date.now()) {
     origin: {
       yaw0: num(src.origin && src.origin.yaw0),
       pitch0: num(src.origin && src.origin.pitch0),
+      // True when yaw0 is a compass heading, so the room can face the same way next visit.
+      absolute: !!(src.origin && src.origin.absolute),
     },
     cards,
     source,
@@ -126,27 +128,75 @@ export function placeFromLayout({ id, name, origin, cards, source, created }) {
   });
 }
 
+/** The place that already uses this name, if any. Names match without regard to case. */
+export function findPlaceByName(list, name) {
+  const want = String(name || "").trim().toLowerCase();
+  if (!want) return null;
+  return (Array.isArray(list) ? list : []).find((p) => String(p.name || "").trim().toLowerCase() === want) || null;
+}
+
+/** Counts for a place row: how many cards hold a spot in the room, and how many are in the stream. */
+export function placeSummary(place) {
+  const cards = Array.isArray(place && place.cards) ? place.cards : [];
+  const pins = cards.filter((c) => c.pinned || c.source === "note").length;
+  return { pins, stream: cards.length - pins, total: cards.length };
+}
+
+/**
+ * Work out where the anchor should point when a place opens.
+ * `northOffset` is (compass heading - sensor heading) right now, or null when unknown.
+ * Returns { heading, exact }: exact means the room faces the same way it did when saved.
+ */
+export function anchorForPlace(place, currentHeading, northOffset) {
+  const origin = (place && place.origin) || {};
+  if (origin.absolute && Number.isFinite(northOffset)) {
+    return { heading: num(origin.yaw0) - northOffset, exact: true };
+  }
+  return { heading: num(currentHeading), exact: false };
+}
+
+/** The origin to store for the anchor as it is now. */
+export function originForSave(yaw0, pitch0, northOffset) {
+  if (Number.isFinite(northOffset)) {
+    const compass = ((((num(yaw0) + northOffset) % 360) + 360) % 360);
+    return { yaw0: Math.round(compass * 10) / 10, pitch0: num(pitch0), absolute: true };
+  }
+  return { yaw0: num(yaw0), pitch0: num(pitch0), absolute: false };
+}
+
+// Writes run one at a time so two quick saves cannot interleave and drop a place.
+let queue = Promise.resolve();
+function serial(task) {
+  const run = queue.then(task, task);
+  queue = run.catch(() => {});
+  return run;
+}
+
 export async function listPlaces() {
   const all = await idbAll(PLACES_STORE);
   return evictPlaces(all);
 }
 
-export async function savePlaceRecord(place) {
-  const record = serializePlace(place);
-  const all = await idbAll(PLACES_STORE);
-  const next = evictPlaces([record, ...all.filter((p) => p && p.id !== record.id)]);
-  const keep = new Set(next.map((p) => p.id));
-  for (const old of all) {
-    if (old && old.id && !keep.has(old.id)) await idbDelete(PLACES_STORE, old.id);
-  }
-  if (keep.has(record.id)) await idbPut(PLACES_STORE, record);
-  const before = new Set(all.map((p) => p && p.id).filter(Boolean));
-  let evicted = 0;
-  for (const id of before) if (!keep.has(id)) evicted += 1;
-  return { record: keep.has(record.id) ? record : null, places: next, evicted };
+export function savePlaceRecord(place) {
+  return serial(async () => {
+    const record = serializePlace(place);
+    const all = await idbAll(PLACES_STORE);
+    const next = evictPlaces([record, ...all.filter((p) => p && p.id !== record.id)]);
+    const keep = new Set(next.map((p) => p.id));
+    for (const old of all) {
+      if (old && old.id && !keep.has(old.id)) await idbDelete(PLACES_STORE, old.id);
+    }
+    if (keep.has(record.id)) await idbPut(PLACES_STORE, record);
+    const before = new Set(all.map((p) => p && p.id).filter(Boolean));
+    let evicted = 0;
+    for (const id of before) if (!keep.has(id)) evicted += 1;
+    return { record: keep.has(record.id) ? record : null, places: next, evicted };
+  });
 }
 
-export async function deletePlaceRecord(id) {
-  await idbDelete(PLACES_STORE, id);
-  return listPlaces();
+export function deletePlaceRecord(id) {
+  return serial(async () => {
+    await idbDelete(PLACES_STORE, id);
+    return listPlaces();
+  });
 }
