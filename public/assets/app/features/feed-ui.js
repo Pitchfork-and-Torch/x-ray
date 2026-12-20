@@ -1,6 +1,7 @@
 /**
- * Feed Bay: bring in a file you already have, filter it, compose a card.
- * Nothing here fetches anything. Imports are parsed in this tab and stored in this browser.
+ * Feed Bay: choose what the room shows, bring in a file you already have,
+ * filter it, compose a card. Imports are parsed in this tab and stored in this
+ * browser. The optional live timeline is handled in x-ui.js.
  */
 import { state, saveSettings } from "../state.js";
 import {
@@ -16,9 +17,10 @@ import {
 import { activeLayoutCards, streamCards, visibleStreamCards } from "../render/depth-stack.js";
 import { $, $$, downloadBlob, openSheet, toast } from "../ui.js";
 import { hub } from "../hub.js";
+import { connectX, liveOnOpen, liveUsable, renderLive } from "./x-ui.js";
 
 const ERRORS = {
-  "network-url": "That is a link. This host does not fetch anything. Paste the file's contents instead.",
+  "network-url": "That is a link. Feed Bay does not fetch links. Paste the file's contents instead.",
   "too-large": "That is over 400 KB. Trim the file and try again.",
   html: "That looks like a web page. Paste JSON, NDJSON, or a markdown list.",
   parse: "Could not read that. Use JSON, NDJSON, a markdown list, or an X archive file.",
@@ -124,8 +126,12 @@ async function takeFile(file) {
   preview();
 }
 
-/** Switch between the demo sample and the imported feed. */
+/** Switch between the demo sample, the imported feed, and the live X timeline. */
 export function setFeedSource(source, opts = {}) {
+  if (source === "x" && !liveUsable()) {
+    if (!opts.silent) void connectX();
+    return false;
+  }
   if (source === "owned" && !importedCount()) {
     if (!opts.silent) {
       toast("Nothing imported yet. Add a file you already have.");
@@ -133,7 +139,7 @@ export function setFeedSource(source, opts = {}) {
     }
     return false;
   }
-  const next = source === "owned" ? "owned" : "demo";
+  const next = source === "owned" || source === "x" ? source : "demo";
   const leftPlace = state.place ? state.place.name : "";
   state.place = null;
   state.settings.activePlaceId = "";
@@ -144,8 +150,12 @@ export function setFeedSource(source, opts = {}) {
   state.layout = hub.baseLayout();
   hub.rebuild();
   refreshFeedBay();
+  const scroll = $("#feedScroll");
+  if (scroll) scroll.scrollTop = 0;
+  if (next === "x" && state.arOpen) liveOnOpen();
   if (!opts.silent) {
-    const what = next === "owned" ? "Showing your feed." : "Showing the demo sample.";
+    const what =
+      next === "x" ? "Showing your live X timeline." : next === "owned" ? "Showing your feed." : "Showing the demo sample.";
     toast(leftPlace ? `Closed ${leftPlace}. ${what}` : what);
   }
   return true;
@@ -209,7 +219,8 @@ async function removeFeed() {
 }
 
 function exportFeed() {
-  const cards = importedCount() ? state.ownedCards : activeLayoutCards();
+  // Export is for your own cards and the sample. A live timeline is not written to a file.
+  const cards = importedCount() ? state.ownedCards : activeLayoutCards().filter((card) => card.source !== "x");
   downloadBlob(new Blob([exportFeedJson(cards)], { type: "application/json" }), "xray-feed.json");
   toast("Feed file saved to this device.");
 }
@@ -271,6 +282,7 @@ export function refreshFeedBay() {
 
 export async function openFeedBay() {
   refreshFeedBay();
+  renderLive();
   openSheet("feedSheet");
   if (sourceText().trim()) preview();
 }

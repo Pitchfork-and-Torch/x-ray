@@ -14,7 +14,8 @@ import {
   restorePlace,
   savePlaceRecord,
 } from "../places.js";
-import { ensureMutableLayout } from "../render/depth-stack.js";
+import { ensureMutableLayout, isRoomCard } from "../render/depth-stack.js";
+import { composeLive } from "../x-live.js";
 import { $, closeSheets, escapeHtml, openSheet, timeAgo, toast } from "../ui.js";
 import { hub } from "../hub.js";
 
@@ -27,9 +28,16 @@ const ICON = {
 let cache = [];
 let renaming = "";
 
+/** The cards a place keeps. Over a live timeline that is the pins and notes only: the stream moves on. */
+function placeCards() {
+  const cards = ensureMutableLayout();
+  return state.feedSource === "x" ? cards.filter(isRoomCard) : cards;
+}
+
 function summaryText(place) {
   const s = placeSummary(place);
   const pins = s.pins === 1 ? "1 pin" : `${s.pins} pins`;
+  if (place.source === "x") return `${pins}, live X timeline`;
   const stream = s.stream === 1 ? "1 in the feed" : `${s.stream} in the feed`;
   return `${pins}, ${stream}`;
 }
@@ -103,8 +111,12 @@ export function applyPlace(place, opts = {}) {
     return false;
   }
   state.place = restored;
-  state.layout = layoutFromPlace(restored);
-  state.feedSource = restored.source === "owned" ? "owned" : "demo";
+  state.feedSource = restored.source === "owned" || restored.source === "x" ? restored.source : "demo";
+  // A place saved over a live timeline keeps its pins. The stream is whatever is live now.
+  state.layout =
+    restored.source === "x"
+      ? composeLive(state.x.cards, layoutFromPlace(restored).filter(isRoomCard))
+      : layoutFromPlace(restored);
   state.feedFilter = "";
   state.focusId = "";
   state.settings.activePlaceId = restored.id;
@@ -146,8 +158,8 @@ export async function persistActivePlace() {
     name: state.place.name,
     created: state.place.created,
     origin: hub.currentOrigin(),
-    source: state.feedSource === "owned" ? "owned" : "demo",
-    cards: ensureMutableLayout(),
+    source: state.feedSource,
+    cards: placeCards(),
   });
   state.place = record;
   try {
@@ -171,8 +183,8 @@ export async function saveCurrentPlace() {
     name: existing ? existing.name : name,
     created: existing ? existing.created : Date.now(),
     origin: hub.currentOrigin(),
-    source: state.feedSource === "owned" ? "owned" : "demo",
-    cards: ensureMutableLayout(),
+    source: state.feedSource,
+    cards: placeCards(),
   });
   let saved;
   try {

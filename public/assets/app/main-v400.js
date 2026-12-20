@@ -59,6 +59,7 @@ import { enrichWithXai, localInsight } from "./insights.js";
 import { clearSpot, pinCard, unpinCard } from "./pins.js";
 import { createNote } from "./notes.js";
 import { anchorForPlace, listPlaces, originForSave } from "./places.js";
+import { composeLive } from "./x-live.js";
 import { loadOwnedFeed, saveOwnedFeed } from "./owned-feed.js";
 import { loadApiKey, migrateLegacyGallery, saveApiKey } from "./gallery-idb.js";
 import { probeImmersiveAr, startHitTest } from "./xr-hit.js";
@@ -77,6 +78,7 @@ import {
 } from "./features/places-ui.js";
 import { bindGlass, closeGlassPanel, syncGlass, toggleGhost, toggleGlassPanel } from "./features/glass-ui.js";
 import { bindFeedBay, importedCount, openFeedBay, refreshFeedBay, setFeedSource, setFilter } from "./features/feed-ui.js";
+import { bindLive, finishSignIn, liveOnOpen, liveReady, rememberLivePin } from "./features/x-ui.js";
 import {
   bindRoom,
   burst,
@@ -122,6 +124,7 @@ function saveDraft() {
 /** The cards to show when no saved place is open. */
 function baseLayout() {
   const notes = state.ownedCards.filter((card) => card.source === "note").map((card) => ({ ...card }));
+  if (state.feedSource === "x") return composeLive(state.x.cards, state.x.pins.concat(notes));
   if (state.feedSource === "owned") {
     if (importedCount()) return state.ownedCards.map((card) => ({ ...card }));
     state.feedSource = "demo";
@@ -137,6 +140,7 @@ function baseLayout() {
 }
 
 function feedLabel() {
+  if (state.feedSource === "x") return state.x.user ? `LIVE X @${state.x.user.username.toUpperCase()}` : "LIVE X";
   return state.feedSource === "owned" ? `YOUR FEED ${importedCount()}` : "FEED DEMO";
 }
 
@@ -152,6 +156,7 @@ function updateChips() {
     const filter = state.feedFilter;
     feed.textContent = filter ? `FILTER ${filter.toUpperCase()}` : feedLabel();
     feed.classList.toggle("has-filter", !!filter);
+    feed.classList.toggle("is-live", !filter && state.feedSource === "x");
     feed.setAttribute("aria-label", filter ? `Filtered by ${filter}. Open Feed Bay.` : `${feedLabel()}. Open Feed Bay.`);
   }
   const scene = $("#sceneLabel");
@@ -200,7 +205,10 @@ async function persistLayout({ card, removedId }) {
     state.ownedCards = state.ownedCards.filter((c) => String(c.id) !== String(removedId));
     ownedDirty = state.ownedCards.length !== before;
   }
-  if (card && card.source !== "demo") {
+  if (card && card.source === "x") {
+    // A live post is never copied into your own feed. Outside a saved place, its pin rides with the timeline.
+    if (!state.place) rememberLivePin(card);
+  } else if (card && card.source !== "demo") {
     const i = state.ownedCards.findIndex((c) => String(c.id) === String(card.id));
     if (i >= 0) {
       // A pin moved inside a saved place belongs to that place, not to the feed.
@@ -606,6 +614,7 @@ async function showStage(live, opts = {}) {
   else if (canMove) await startMotion({ quiet: true });
   if (!state.arOpen) return;
   if (state.settings.spatialAudio) setSpatialAudioEnabled(true);
+  liveOnOpen();
   if (!state.settings.seenCoach410) setTimeout(() => state.arOpen && !sheetOpen() && startCoach(), 700);
 }
 
@@ -691,7 +700,14 @@ function updateCardBar() {
   const insight = $("#btnCardInsight");
   if (insight) insight.hidden = ghost || !state.settings.showInsights;
   const remove = $("#btnCardRemove");
-  if (remove) remove.hidden = ghost || card.source === "demo";
+  if (remove) remove.hidden = ghost || card.source === "demo" || card.source === "x";
+  const open = $("#btnOpenOnX");
+  if (open) {
+    const link = !ghost && card.source === "x" && /^https:\/\/x\.com\//.test(card.url || "") ? card.url : "";
+    open.hidden = !link;
+    if (link) open.href = link;
+    else open.removeAttribute("href");
+  }
 }
 
 function selectCard(id) {
@@ -764,7 +780,7 @@ function removeFocused() {
   if (idx < 0) return;
   const layout = state.layout;
   const card = layout[idx];
-  if (card.source === "demo") return;
+  if (card.source === "demo" || card.source === "x") return;
   layout.splice(idx, 1);
   state.focusId = "";
   layoutChanged({ removedId: card.id });
@@ -968,12 +984,20 @@ function bindStage() {
     selectCard(node.dataset.id);
   });
 
+  // Back to the top, once the reader is a few screens down.
+  const top = $("#btnTop");
+  top?.addEventListener("click", () => {
+    scroll?.scrollTo({ top: 0, behavior: state.settings.reducedMotion ? "auto" : "smooth" });
+    scroll?.focus({ preventScroll: true });
+  });
+
   // Walk-safe: the controls step back while the feed is moving.
   let walkTimer = 0;
   scroll?.addEventListener(
     "scroll",
     () => {
       noteMovement();
+      if (top) top.hidden = scroll.scrollTop < scroll.clientHeight * 1.5;
       if (!state.settings.walkSafe) return;
       stage.classList.add("is-walking");
       clearTimeout(walkTimer);
@@ -1059,6 +1083,9 @@ function bindControls() {
   });
   $("#btnXr")?.addEventListener("click", () => void startXr());
   $("#btnSettings")?.addEventListener("click", () => openSheet("settingsSheet"));
+
+  $("#btnXSheetDemo")?.addEventListener("click", () => openRoom(false));
+  $("#btnXSheetFeed")?.addEventListener("click", () => void openFeedBay());
 
   $("#btnWhatsNew")?.addEventListener("click", () => openSheet("whatsNewSheet"));
   $("#btnWhatsNewDemo")?.addEventListener("click", () => openRoom(false));
@@ -1186,6 +1213,7 @@ function bindKeys() {
     else if (key === "n") run(() => openSheet("noteSheet", { focus: "#noteInput" }));
     else if (key === "f") run(() => void openFeedBay());
     else if (key === "i") run(() => showInsight(cardNode(state.focusId)));
+    else if (key === "o") run(() => $("#btnOpenOnX")?.hidden === false && $("#btnOpenOnX").click());
     else if (key === "s") run(cycleScene);
     else if (key === "g") run(toggleGhost);
     else if (key === "b") run(toggleGlassPanel);
@@ -1196,7 +1224,7 @@ function bindKeys() {
 
 /* ---------- links into the app ---------- */
 
-const LINK_KEYS = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr", "scene"];
+const LINK_KEYS = ["demo", "xray", "connect", "room", "lock", "whatsnew", "place", "places", "feed", "import", "xr", "scene", "x", "reason"];
 
 async function applyDeepLinks() {
   let params;
@@ -1217,6 +1245,14 @@ async function applyDeepLinks() {
     applyPrefs();
   }
   if (params.get("feed") === "owned") setFeedSource("owned", { silent: true });
+
+  // Back from signing in with X.
+  let afterSignIn = "";
+  const outcome = params.get("x");
+  if (outcome) {
+    afterSignIn = await finishSignIn(outcome, params.get("reason") || "");
+    acted = true;
+  }
 
   const placeId = params.get("place");
   if (placeId) {
@@ -1243,6 +1279,9 @@ async function applyDeepLinks() {
     markOnboarded();
     await showStage(false);
     acted = true;
+  } else if (afterSignIn) {
+    markOnboarded();
+    await showStage(afterSignIn === "live");
   }
   if (room && !handlesLink) {
     openRoomSheet();
@@ -1312,6 +1351,7 @@ async function init() {
   bindGlass();
   bindPlaces();
   bindFeedBay();
+  bindLive();
   bindRoom();
   bindPreview(() => openRoom(false));
   updateChips();
@@ -1329,6 +1369,13 @@ async function init() {
     state.ownedCards = [];
   }
   state.ownedCount = importedCount();
+  // Only wait to hear about Live X when the page needs the answer to draw the room.
+  const live = liveReady();
+  let wantsLive = state.feedSource === "x";
+  try {
+    wantsLive = wantsLive || new URLSearchParams(location.search).has("x");
+  } catch (_) {}
+  if (wantsLive) await live;
   state.layout = baseLayout();
   try {
     const places = await listPlaces();

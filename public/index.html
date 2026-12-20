@@ -152,6 +152,11 @@
           <div class="cta-stack">
             <button type="button" class="btn btn-primary" id="btnDemo" data-i18n="demo">Try Demo Reality</button>
             <button type="button" class="btn btn-secondary" id="btnEnter" data-i18n="enter">Enter X-Ray</button>
+            <button type="button" class="btn btn-x" id="btnConnectX" data-x-action="connect" aria-describedby="connectXNote">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-4.714-6.231-5.401 6.231H2.744l7.73-8.835L1.254 2.25H8.08l4.253 5.622L18.244 2.25zm-1.161 17.52h1.833L7.084 4.126H5.117L17.083 19.77z"/></svg>
+              <span id="connectXLabel">Connect X</span>
+            </button>
+            <p class="privacy-note" id="connectXNote">Optional and read-only. Float your real home timeline in the room.</p>
             <p class="privacy-note" data-i18n="privacy">Camera stays on-device. Captures stay in this browser.</p>
           </div>
 
@@ -282,6 +287,11 @@
             <div class="feed-scroll" id="feedScroll" tabindex="-1" aria-label="Feed">
               <div class="feed-inner" id="feedInner"></div>
             </div>
+            <div class="pull-hint" id="pullHint" role="status" hidden>Pull for new posts</div>
+            <button type="button" class="top-pill" id="btnTop" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 14 6-6 6 6"/></svg>
+              <span>Top</span>
+            </button>
           </div>
           <div class="room-layer" id="roomLayer"></div>
         </div>
@@ -332,6 +342,7 @@
               <button type="button" class="bar-btn is-primary" id="btnPin">Pin here</button>
               <button type="button" class="bar-btn" id="btnCardInsight">Insight</button>
               <button type="button" class="bar-btn" id="btnReact">React</button>
+              <a class="bar-btn is-link" id="btnOpenOnX" target="_blank" rel="noopener noreferrer" hidden>Open on X</a>
               <button type="button" class="bar-btn is-danger" id="btnCardRemove" hidden>Delete</button>
               <button type="button" class="bar-btn is-icon" id="btnCardClose" aria-label="Deselect card"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
             </div>
@@ -708,11 +719,13 @@
           <button type="button" class="icon-btn" data-close-sheet data-i18n-aria="close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
         </div>
         <div class="sheet-body">
-          <p class="sheet-note">This host does not fetch X. Import a file you already have. Nothing is uploaded.</p>
+          <p class="sheet-note">Choose what hangs in the room: the sample, a file you already have, or your live X timeline. Imported files stay on this device.</p>
           <div class="seg" role="group" aria-label="Feed source">
             <button type="button" class="seg-btn" data-feed-mode="demo" aria-pressed="true">Demo sample</button>
             <button type="button" class="seg-btn" data-feed-mode="owned" aria-pressed="false">Your feed</button>
+            <button type="button" class="seg-btn" data-feed-mode="x" aria-pressed="false">Live X</button>
           </div>
+          <div class="x-panel" id="xPanel" aria-live="polite"></div>
           <label class="field-label" for="feedFilter">Filter cards</label>
           <div class="filter-row">
             <input class="text-input" id="feedFilter" type="search" placeholder="Word or @handle" autocomplete="off" />
@@ -752,6 +765,58 @@
             <button type="button" class="btn btn-secondary" id="btnComposeCard">Add card</button>
           </div>
           <p class="sheet-note"><a href="/feed-schema.json">feed-schema.json</a></p>
+        </div>
+      </div>
+    </div>
+    <div class="sheet-backdrop" id="xSheet" aria-hidden="true">
+      <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="xSheet-title" tabindex="-1">
+        <div class="sheet-grip" aria-hidden="true"></div>
+        <div class="sheet-head">
+          <h2 id="xSheet-title">Live X</h2>
+          <button type="button" class="icon-btn" data-close-sheet data-i18n-aria="close" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+        </div>
+        <div class="sheet-body">
+          <div data-x-when="signed-in" hidden>
+            <div class="x-panel" id="xSheetPerson"></div>
+            <p class="sheet-note">Your home timeline is ready to hang in the room. Pull down at the top of the feed for new posts.</p>
+            <div class="sheet-actions">
+              <button type="button" class="btn btn-primary" data-x-action="show">Show my live feed</button>
+              <button type="button" class="btn btn-secondary" data-x-action="refresh">Refresh</button>
+              <button type="button" class="btn btn-ghost" data-x-action="signout">Sign out</button>
+            </div>
+          </div>
+          <div data-x-when="signed-out" hidden>
+            <p>Sign in with X and your home timeline floats in the room, newest first.</p>
+            <ul class="x-points">
+              <li><b>Read-only.</b> X-Ray asks to read your timeline and profile name. It cannot post, like, follow, or read messages.</li>
+              <li><b>Kept out of reach.</b> Your sign-in lives in an encrypted cookie that scripts on this page cannot read.</li>
+              <li><b>Passed through, not stored.</b> This site asks X for your timeline and hands it straight to this browser. Pictures load from X's image servers.</li>
+            </ul>
+            <div class="sheet-actions">
+              <button type="button" class="btn btn-primary" data-x-action="signin">Sign in with X</button>
+              <button type="button" class="btn btn-ghost" data-close-sheet>Not now</button>
+            </div>
+          </div>
+          <div data-x-when="unconfigured">
+            <p>Live X sign-in is not switched on for this site yet. Demo Reality and Feed Bay work without it.</p>
+            <p class="sheet-note">Whoever runs this site can switch it on in three steps:</p>
+            <ol class="x-steps">
+              <li>Create an app in the X Developer Portal, turn on OAuth 2.0, and add this callback URL:
+                <span class="x-copy"><code id="xCallback">https://x-ray.jonbailey.xyz/api/x/callback</code><button type="button" class="btn btn-ghost btn-sm" data-x-action="copy-callback">Copy</button></span>
+              </li>
+              <li>In Cloudflare Pages, open Settings, then Variables and Secrets, and add <code>X_CLIENT_ID</code> and <code>X_SESSION_SECRET</code>. Add <code>X_CLIENT_SECRET</code> too if the X app is a confidential client.</li>
+              <li>Deploy again. This button then signs you in.</li>
+            </ol>
+            <p class="sheet-note" id="xMissing" hidden></p>
+            <p class="sheet-note"><a href="https://github.com/Pitchfork-and-Torch/x-ray/blob/main/docs/X_OAUTH_SETUP.md" target="_blank" rel="noopener noreferrer">Full setup guide</a></p>
+            <div class="sheet-actions">
+              <button type="button" class="btn btn-primary" id="btnXSheetDemo">Try Demo Reality</button>
+              <button type="button" class="btn btn-secondary" id="btnXSheetFeed">Open Feed Bay</button>
+            </div>
+          </div>
+          <div data-x-when="offline" hidden>
+            <p>You are offline. Live X needs a connection. The demo and your own files work offline.</p>
+          </div>
         </div>
       </div>
     </div>

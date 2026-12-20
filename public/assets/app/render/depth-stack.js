@@ -15,6 +15,7 @@ import { clamp } from "../sensors/filter.js";
 import { wrap180 } from "../sensors/pose.js";
 import { focalLength, planeDepth, project, pxPerDegree } from "./projection.js";
 import { paintScene, scenePlacement } from "./scenes.js";
+import { liveImage, shortAge, shortCount } from "../x-live.js";
 
 const PEEK = 46;
 const BEAD_INSET = 17;
@@ -60,15 +61,17 @@ export function demoLayout() {
   }));
 }
 
+/** A live timeline can be empty (loading, signed out). It never falls back to the demo sample. */
+function hasLayout() {
+  return Array.isArray(state.layout) && (state.layout.length > 0 || state.feedSource === "x");
+}
+
 export function activeLayoutCards() {
-  if (Array.isArray(state.layout) && state.layout.length) return state.layout;
-  return demoLayout();
+  return hasLayout() ? state.layout : demoLayout();
 }
 
 export function ensureMutableLayout() {
-  if (!Array.isArray(state.layout) || !state.layout.length) {
-    state.layout = demoLayout().map((card) => ({ ...card }));
-  }
+  if (!hasLayout()) state.layout = demoLayout().map((card) => ({ ...card }));
   return state.layout;
 }
 
@@ -140,16 +143,80 @@ function planeOf(card, index) {
   return index % 3 === 0 ? "near" : index % 3 === 1 ? "mid" : "far";
 }
 
-function headHtml(name, handle, tags) {
+const ICON = {
+  reply: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-8.5 8.5 8.6 8.6 0 0 1-3.9-.9L3 21l1.9-5.6A8.5 8.5 0 1 1 21 11.5z"/></svg>`,
+  repost: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>`,
+  like: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 14c1.5-1.5 3-3.2 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.8 0-3 .5-4.5 2-1.5-1.5-2.7-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4 3 5.5l7 7z"/></svg>`,
+  verified: `<svg class="verified" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 1.8l2.6 2 3.3-.2 1 3.1 2.7 1.9L20.5 11.7l1.1 3.1-2.7 1.9-1 3.1-3.3-.2-2.6 2-2.6-2-3.3.2-1-3.1-2.7-1.9 1.1-3.1L2.4 8.6l2.7-1.9 1-3.1 3.3.2z"/><path fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="m8.3 12.2 2.6 2.6 4.9-5.3"/></svg>`,
+  play: `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5.5v13l11-6.5z"/></svg>`,
+};
+
+function avatarHtml(card, name, handle) {
+  const src = card && card.source === "x" ? liveImage(card.avatar) : "";
+  const img = src
+    ? `<img src="${escapeHtml(src)}" alt="" width="36" height="36" loading="lazy" decoding="async" referrerpolicy="no-referrer" />`
+    : "";
+  return `<div class="avatar${img ? " has-photo" : ""}" aria-hidden="true" style="--hue:${hueFor(handle)}">${escapeHtml(initials(name))}${img}</div>`;
+}
+
+function headHtml(card, name, handle, tags) {
+  const live = card && card.source === "x";
+  const badge = live && card.verified ? ICON.verified : "";
+  const age = live ? shortAge(card.createdAt) : "";
+  const time = age ? `<span class="post-time">${escapeHtml(age)}</span>` : "";
   return `
       <div class="post-head">
-        <div class="avatar" aria-hidden="true" style="--hue:${hueFor(handle)}">${escapeHtml(initials(name))}</div>
+        ${avatarHtml(card, name, handle)}
         <div class="post-meta">
-          <div class="name">${escapeHtml(name)}</div>
-          <div class="handle">${escapeHtml(handle)}</div>
+          <div class="name"><span class="name-text">${escapeHtml(name)}</span>${badge}</div>
+          <div class="post-sub"><div class="handle">${escapeHtml(handle)}</div>${time}</div>
         </div>
         ${tags}
       </div>`;
+}
+
+/** "Reposted by" or "Replying to", for a live post that is one. */
+function contextHtml(card) {
+  if (card.source !== "x") return "";
+  if (card.repostedBy) return `<div class="post-context">${ICON.repost}<span>Reposted by ${escapeHtml(card.repostedBy)}</span></div>`;
+  if (card.replyTo) return `<div class="post-context">${ICON.reply}<span>Replying to ${escapeHtml(card.replyTo)}</span></div>`;
+  return "";
+}
+
+function mediaHtml(card) {
+  if (card.source !== "x" || !Array.isArray(card.media)) return "";
+  const items = card.media.map((m) => ({ ...m, thumb: liveImage(m.thumb) })).filter((m) => m.thumb);
+  if (!items.length) return "";
+  const single = items.length === 1;
+  const tiles = items
+    .map((m, i) => {
+      const ratio = single ? (m.w && m.h ? clamp(m.w / m.h, 0.8, 2.1) : 1.6) : 1.3;
+      const moving = m.type === "video" || m.type === "animated_gif";
+      const label = m.alt || (m.type === "video" ? "Video" : m.type === "animated_gif" ? "GIF" : "Photo");
+      const more = i === items.length - 1 && card.moreMedia ? `<span class="media-more">+${Number(card.moreMedia) || 0}</span>` : "";
+      const mark = moving ? `<span class="media-play">${ICON.play}</span>${m.type === "animated_gif" ? `<span class="media-kind">GIF</span>` : ""}` : "";
+      return `<div class="media-item${moving ? " is-motion" : ""}" style="--ratio:${ratio.toFixed(3)}"><img src="${escapeHtml(m.thumb)}" alt="${escapeHtml(label)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />${mark}${more}</div>`;
+    })
+    .join("");
+  return `<div class="post-media" data-count="${items.length}">${tiles}</div>`;
+}
+
+function quoteHtml(card) {
+  const q = card.source === "x" ? card.quote : null;
+  if (!q) return "";
+  return `<div class="post-quote"><div class="quote-head"><b>${escapeHtml(q.name || "Post")}</b><span>${escapeHtml(q.handle || "")}</span></div>${q.body ? `<p>${escapeHtml(q.body)}</p>` : ""}</div>`;
+}
+
+function statsHtml(card) {
+  if (card.source !== "x") {
+    return `<div class="post-stats">
+        <span>${escapeHtml(card.reposts ?? 0)} reposts</span>
+        <span>${escapeHtml(card.likes ?? 0)} likes</span>
+      </div>`;
+  }
+  const stat = (icon, value, word) =>
+    `<span class="stat">${icon}<span>${shortCount(value)}</span><span class="sr-only"> ${word}</span></span>`;
+  return `<div class="post-stats is-icons">${stat(ICON.reply, card.replies, "replies")}${stat(ICON.repost, card.reposts, "reposts")}${stat(ICON.like, card.likes, "likes")}</div>`;
 }
 
 function fillCommon(node, card, plane) {
@@ -165,7 +232,8 @@ function fillCommon(node, card, plane) {
 }
 
 function streamCardNode(card, index, handles) {
-  const stamped = handles.length ? handles[index % handles.length] : "";
+  // Stamped handle labels dress up sample cards. A live post keeps its real author.
+  const stamped = handles.length && card.source !== "x" ? handles[index % handles.length] : "";
   const handle = stamped || card.handle || "@local";
   const name = stamped ? handle.replace(/^@/, "") : card.name || handle.replace(/^@/, "");
   const plane = planeOf(card, index);
@@ -174,12 +242,10 @@ function streamCardNode(card, index, handles) {
   fillCommon(node, card, plane);
   node.dataset.handle = handle;
   const insight = state.settings.showInsights ? `<div class="insight-bubble" hidden data-insight-slot></div>` : "";
-  node.innerHTML = `${headHtml(name, handle, "")}
-      <p class="post-body">${escapeHtml(card.body || "")}</p>
-      <div class="post-stats">
-        <span>${escapeHtml(card.reposts ?? 0)} reposts</span>
-        <span>${escapeHtml(card.likes ?? 0)} likes</span>
-      </div>
+  node.innerHTML = `${contextHtml(card)}${headHtml(card, name, handle, "")}
+      <p class="post-body"${card.body ? "" : " hidden"}>${escapeHtml(card.body || "")}</p>
+      ${mediaHtml(card)}${quoteHtml(card)}
+      ${statsHtml(card)}
       <span class="react-burst" hidden></span>
       ${insight}`;
   return node;
@@ -203,8 +269,9 @@ function pinNode(card, index) {
       : `<span class="pin-tag">PINNED</span>`;
   const insight =
     state.settings.showInsights && !ghost ? `<div class="insight-bubble" hidden data-insight-slot></div>` : "";
-  node.innerHTML = `<div class="pin-card">${headHtml(name, handle, tag)}
-      <p class="post-body">${escapeHtml(card.body || "")}</p>
+  const body = card.body || (card.source === "x" && card.quote ? card.quote.body : "") || (card.source === "x" && card.media && card.media.length ? "Media post" : "");
+  node.innerHTML = `<div class="pin-card">${headHtml(card, name, handle, tag)}
+      <p class="post-body">${escapeHtml(body)}</p>
       <span class="react-burst" hidden></span>
       ${insight}</div>`;
   return node;
@@ -218,16 +285,27 @@ function stampHandles() {
     .map((h) => (h.startsWith("@") ? h : `@${h}`));
 }
 
+function watchMore(nodes) {
+  nodes.forEach((node) => {
+    if (observer && bandObserver) {
+      observer.observe(node);
+      bandObserver.observe(node);
+    } else {
+      visible.add(node);
+      node.classList.add("is-visible", "in-band");
+    }
+  });
+}
+
 function watchStream(nodes) {
   observer?.disconnect();
   bandObserver?.disconnect();
+  observer = null;
+  bandObserver = null;
   visible = new Set();
   const root = el("feedScroll");
   if (!root || typeof IntersectionObserver === "undefined") {
-    nodes.forEach((node) => {
-      visible.add(node);
-      node.classList.add("is-visible", "in-band");
-    });
+    watchMore(nodes);
     return;
   }
   observer = new IntersectionObserver(
@@ -247,10 +325,103 @@ function watchStream(nodes) {
     },
     { root, rootMargin: "-24% 0px -30% 0px" },
   );
-  nodes.forEach((node) => {
-    observer.observe(node);
-    bandObserver.observe(node);
+  watchMore(nodes);
+}
+
+/* A picture that fails to load steps aside: the avatar falls back to initials
+   and a media tile folds away. Load errors do not bubble, so listen on the way down. */
+let imageWatch = false;
+function watchImages() {
+  if (imageWatch) return;
+  const room = el("arRoom");
+  if (!room) return;
+  imageWatch = true;
+  room.addEventListener(
+    "error",
+    (e) => {
+      const img = e.target;
+      if (!img || img.tagName !== "IMG") return;
+      const tile = img.closest(".media-item");
+      if (tile) {
+        const grid = tile.parentElement;
+        tile.remove();
+        if (grid && !grid.children.length) grid.remove();
+        else if (grid) grid.dataset.count = String(grid.children.length);
+      } else {
+        img.closest(".avatar")?.classList.remove("has-photo");
+        img.remove();
+      }
+      dirty = true;
+    },
+    true,
+  );
+}
+
+/** What to say when the stream has nothing to show. */
+function emptyStreamHtml() {
+  if (state.feedFilter) {
+    return `<p>No cards match that filter.</p><button type="button" class="btn btn-secondary" data-clear-filter>Clear filter</button>`;
+  }
+  if (state.feedSource === "x" && !state.x.cards.length) {
+    const x = state.x;
+    if (x.loading) return `<p class="is-loading">Loading your timeline...</p>`;
+    if (x.status === "offline") return `<p>You are offline. Live X needs a connection.</p>`;
+    if (x.status !== "signed-in") {
+      return `<p>Sign in with X to see your timeline here.</p><button type="button" class="btn btn-primary" data-x-action="signin">Sign in with X</button>`;
+    }
+    if (x.error) {
+      return `<p>${escapeHtml(x.error)}</p><button type="button" class="btn btn-secondary" data-x-action="refresh">Try again</button>`;
+    }
+    return `<p>No posts in your timeline right now.</p><button type="button" class="btn btn-secondary" data-x-action="refresh">Refresh</button>`;
+  }
+  return `<p>Every card is pinned in the room. Look around to find them.</p>`;
+}
+
+/** The end of a live timeline: a way to reach older posts, or word that there are none. */
+function streamFootNode() {
+  if (state.feedSource !== "x" || state.feedFilter || !state.x.cards.length) return null;
+  const foot = document.createElement("div");
+  foot.className = "stream-foot";
+  foot.id = "streamFoot";
+  const x = state.x;
+  foot.innerHTML = x.ended
+    ? `<p>That is everything for now. Pull down at the top for new posts.</p>`
+    : `<button type="button" class="btn btn-secondary btn-sm" data-x-action="older"${x.loading ? " disabled" : ""}>${x.loading ? "Loading..." : "Load older posts"}</button>`;
+  return foot;
+}
+
+let streamCount = 0;
+
+/**
+ * Add cards to the end of the stream without rebuilding it, so the reader keeps
+ * their place. Returns false when a full rebuild is needed instead.
+ */
+export function appendPosts(cards) {
+  const inner = el("feedInner");
+  if (!inner || state.feedFilter || !streamCount || inner.querySelector(".stream-empty")) return false;
+  const spread = state.settings.depthScale || 1;
+  el("streamFoot")?.remove();
+  const nodes = cards.map((card, i) => {
+    const node = streamCardNode(card, streamCount + i, []);
+    node._depth = planeDepth(node.dataset.plane, spread);
+    inner.appendChild(node);
+    return node;
   });
+  streamCount += nodes.length;
+  watchMore(nodes);
+  const foot = streamFootNode();
+  if (foot) inner.appendChild(foot);
+  dirty = true;
+  return true;
+}
+
+/** Redraw only the end of the stream (the "Load older posts" row). */
+export function refreshStreamFoot() {
+  const inner = el("feedInner");
+  if (!inner) return;
+  el("streamFoot")?.remove();
+  const foot = streamFootNode();
+  if (foot) inner.appendChild(foot);
 }
 
 /** Rebuild every card from state. Call after the layout, filter, or a setting changes. */
@@ -271,15 +442,17 @@ export function buildPosts() {
     inner.appendChild(node);
     return node;
   });
+  streamCount = nodes.length;
   if (!nodes.length) {
     const empty = document.createElement("div");
     empty.className = "stream-empty";
-    empty.innerHTML = state.feedFilter
-      ? `<p>No cards match that filter.</p><button type="button" class="btn btn-secondary" data-clear-filter>Clear filter</button>`
-      : `<p>Every card is pinned in the room. Look around to find them.</p>`;
+    empty.innerHTML = emptyStreamHtml();
     inner.appendChild(empty);
   }
+  const foot = streamFootNode();
+  if (foot) inner.appendChild(foot);
   watchStream(nodes);
+  watchImages();
 
   layer.textContent = "";
   const order = { far: 0, mid: 1, near: 2 };

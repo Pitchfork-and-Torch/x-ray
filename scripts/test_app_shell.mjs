@@ -2,7 +2,7 @@
 /**
  * Checks that the app hangs together without opening a browser:
  * every import resolves, the page has every element the code reaches for,
- * the offline cache lists every module, and nothing talks to X.
+ * the offline cache lists every module, and the browser never talks to X's API.
  */
 import path from "node:path";
 import { existsSync } from "node:fs";
@@ -113,7 +113,10 @@ ok(idSet.size === ids.length, `duplicate ids: ${ids.filter((id, i) => ids.indexO
 
 // Ids the code builds itself (a rename field, for example) count as present.
 const madeInCode = new Set();
-for (const text of source.values()) for (const m of text.matchAll(/\sid="([\w-]+)"/g)) madeInCode.add(m[1]);
+for (const text of source.values()) {
+  for (const m of text.matchAll(/\sid="([\w-]+)"/g)) madeInCode.add(m[1]);
+  for (const m of text.matchAll(/\.id = "([\w-]+)"/g)) madeInCode.add(m[1]);
+}
 const hasId = (id) => idSet.has(id) || madeInCode.has(id);
 
 for (const [file, text] of source) {
@@ -155,7 +158,16 @@ for (const m of html.matchAll(/(?:href|src)="(\/assets\/(?:styles\.css|app\/main
   ok(precache.includes(m[1]), `precache does not have ${m[1]} exactly as the page asks for it`);
 }
 
-/* ---------- privacy: nothing here talks to X, and the CSP agrees ---------- */
+/* ---------- privacy: the browser never talks to X's API, and the CSP agrees ---------- */
+
+// The one place allowed to ask for a live timeline asks this site, never X.
+const liveClient = source.get(path.join(appDir, "x-live.js")) || "";
+ok(/^const API = "\/api\/x";$/m.test(liveClient), "x-live.js talks to this site's own /api/x");
+ok(/credentials: "same-origin"/.test(liveClient), "x-live.js sends the session to this site only");
+ok(!/localStorage|sessionStorage|document\.cookie/.test(liveClient), "x-live.js keeps no sign-in in script-readable storage");
+for (const [file, text] of source) {
+  ok(!/access_token|refresh_token|client_secret|code_verifier/i.test(text), `${rel(file)} handles sign-in secrets in the browser`);
+}
 
 const bannedHosts = /api\.x\.com|api\.twitter\.com|twitter\.com\/i\/api|syndication\.twitter|cdn\.syndication|publish\.twitter/i;
 for (const [file, text] of source) {
@@ -163,6 +175,7 @@ for (const [file, text] of source) {
   for (const m of text.matchAll(/\bfetch\(\s*([^,)]+)/g)) {
     const arg = m[1].trim();
     const fine =
+      (rel(file) === "x-live.js" && arg === "API + path") || // this site's own endpoints
       rel(file) === "webrtc-room.js" || // signaling: SDP and ICE only
       (rel(file) === "insights.js" && /XAI|api\.x\.ai|url|endpoint/i.test(arg)); // optional, user's own key
     ok(fine, `${rel(file)} calls fetch(${arg})`);
@@ -174,7 +187,11 @@ const headers = await readFile(path.join(pub, "_headers"), "utf8");
 const csp = (headers.match(/Content-Security-Policy:\s*(.+)/) || [])[1] || "";
 const directive = (name) => (csp.split(";").map((d) => d.trim()).find((d) => d.startsWith(name + " ")) || "").split(/\s+/).slice(1);
 ok(directive("default-src").join() === "'self'", "CSP default-src is self only");
-ok(directive("img-src").every((s) => ["'self'", "data:", "blob:"].includes(s)), "CSP img-src stays on device");
+// Pictures in a signed-in visitor's timeline come from X's image hosts. Nothing else is allowed.
+ok(
+  directive("img-src").every((s) => ["'self'", "data:", "blob:", "https://pbs.twimg.com", "https://abs.twimg.com"].includes(s)),
+  "CSP img-src allows this site and X's image hosts only",
+);
 ok(directive("media-src").every((s) => ["'self'", "blob:"].includes(s)), "CSP media-src stays on device");
 ok(directive("object-src").join() === "'none'", "CSP blocks plugins");
 const connect = directive("connect-src");
