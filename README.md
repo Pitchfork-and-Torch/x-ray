@@ -148,7 +148,6 @@ public/
   assets/styles.css
   assets/app/          # ES modules
     main-v400.js       # current entry
-    main-v302.js       # 3.2 reference
     places.js
     owned-feed.js
     share-protocol.js
