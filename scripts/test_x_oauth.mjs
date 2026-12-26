@@ -50,8 +50,11 @@ function req(pathname, { cookies = {}, method = "GET", headers = {} } = {}) {
   ok((await session.unseal(SECRET, "session", token)).hello === "room", "unseal round trip");
   ok((await session.unseal(SECRET, "oauth", token)) === null, "a cookie sealed for one purpose fails for another");
   ok((await session.unseal(SECRET + "x", "session", token)) === null, "wrong secret fails");
-  const flipped = token.slice(0, -2) + (token.endsWith("A") ? "B" : "A") + token.slice(-1);
-  ok((await session.unseal(SECRET, "session", flipped)) === null, "altered token fails");
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const at = token.length - 2;
+  const next = alphabet[(alphabet.indexOf(token[at]) + 1) % alphabet.length];
+  const flipped = token.slice(0, at) + next + token.slice(at + 1);
+  ok(flipped !== token && (await session.unseal(SECRET, "session", flipped)) === null, "altered token fails");
   ok((await session.unseal(SECRET, "session", token, Date.now() + 61000)) === null, "expired token fails");
   ok((await session.unseal(SECRET, "session", "")) === null && (await session.unseal(SECRET, "session", "v1.a.b")) === null, "garbage fails");
   const again = await session.seal(SECRET, "session", { hello: "room" }, 60);
