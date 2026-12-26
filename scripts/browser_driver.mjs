@@ -136,7 +136,8 @@ export async function launch({ width = 390, height = 844, scale = 2, cameraClip 
 
   const portFile = path.join(profile, "DevToolsActivePort");
   let endpoint = "";
-  for (let i = 0; i < 100 && !endpoint; i++) {
+  // A busy runner can take longer than 10s to write DevToolsActivePort.
+  for (let i = 0; i < 300 && !endpoint; i++) {
     await sleep(100);
     try {
       const [port, wsPath] = (await readFile(portFile, "utf8")).trim().split("\n");
