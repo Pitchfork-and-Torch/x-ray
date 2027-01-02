@@ -10,7 +10,8 @@
  * It checks that nothing is logged to the console, that card glass really is
  * see-through and text still stands out on it, that Connect X explains itself
  * when sign-in is not switched on, that a full sign-in against a stand-in for X
- * brings a live timeline into the room, and that a release can never be left
+ * brings a live timeline into the room, that a used-up read budget and a
+ * rejected xAI key are explained, and that a release can never be left
  * running another release's code.
  *
  * Needs Chrome or Chromium. Set CHROME_BIN if it is somewhere unusual.
@@ -74,6 +75,8 @@ const outside = {
 
 const guest = await listen({});
 const signedIn = await listen({ mockX: true });
+const capped = await listen({ mockX: true, env: { X_USER_DAILY_READS: "40" } });
+const closed = await listen({ mockX: true, env: { X_GLOBAL_DAILY_READS: "0" } });
 const browser = await launch({ cameraClip: await writeDaylightClip(path.join(tmp, "daylight.y4m")) });
 
 const shot = async (page, name) => {
@@ -324,6 +327,92 @@ try {
     await page.close();
   }
 
+  /* ---------- a used-up daily read budget ---------- */
+  {
+    const page = await browser.newPage({ intercept: outside });
+    await page.goto(capped.origin + "/api/x/login");
+    await page.waitFor(`${inRoom} && ${cardCount} >= 20`, { timeout: 12000, label: "room with a small budget" });
+    await page.evaluate("document.querySelector('#coachSkip')?.click()");
+    const toEnd = "(() => { const s = document.querySelector('#feedScroll'); s.scrollTop = s.scrollHeight; })()";
+    await page.evaluate(toEnd);
+    await page.waitFor(`${cardCount} === 40`, { label: "the second page is cut to what is left of the budget" });
+    await page.evaluate(toEnd);
+    await page.waitFor("/today's Live X limit/.test(document.querySelector('#streamFoot')?.textContent || '')", { label: "the end of the stream explains the limit" });
+    const note = await page.evaluate("document.querySelector('#streamFoot p').textContent");
+    const expected = await page.evaluate("new Date(Math.ceil((Date.now() + 1) / 86400000) * 86400000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })");
+    ok(note.includes(`after ${expected}`), `the limit names the local reset time (${note})`);
+    await page.evaluate(toEnd);
+    await page.sleep(400);
+    await shot(page, "10a-read-limit");
+
+    const feedCalls = () => page.requests.filter((url) => url.includes("/api/x/feed")).length;
+    const calls = feedCalls();
+    await page.evaluate("document.querySelector('#feedScroll').scrollTop -= 50");
+    await page.sleep(150);
+    await page.evaluate(toEnd);
+    await page.sleep(400);
+    ok(feedCalls() === calls, "scrolling does not keep asking once the limit is reached");
+
+    await page.click('#streamFoot [data-x-action="older"]');
+    await page.waitFor("document.querySelector('#toast').classList.contains('is-on') && /today's Live X limit/.test(document.querySelector('#toastText').textContent)", { label: "trying again explains the limit" });
+    ok((await page.evaluate(cardCount)) === 40 && (await page.evaluate("document.documentElement.dataset.xLive")) === "signed-in", "loaded posts stay and the visitor stays signed in");
+    quiet(page, "read limit", /429.*\/api\/x\/feed/);
+    await page.close();
+
+    const empty = await browser.newPage({ intercept: outside });
+    await empty.goto(closed.origin + "/api/x/login");
+    await empty.waitFor("/limit for this site/.test(document.querySelector('.stream-empty')?.textContent || '')", { timeout: 12000, label: "an empty room explains the site's limit" });
+    await empty.evaluate("document.querySelector('#coachSkip')?.click()");
+    await empty.sleep(400);
+    await shot(empty, "10b-site-limit");
+    quiet(empty, "site limit", /429.*\/api\/x\/feed/);
+    await empty.close();
+  }
+
+  /* ---------- Enrich insight, against a stand-in for xAI ---------- */
+  {
+    const sent = [];
+    let accept = false;
+    const cors = { "Access-Control-Allow-Headers": "authorization, content-type", "Access-Control-Allow-Methods": "POST" };
+    const page = await browser.newPage({
+      intercept: {
+        ...outside,
+        "https://api.x.ai/": (url, request) => {
+          if (request.method === "OPTIONS") return { status: 204, headers: cors };
+          sent.push({ url, body: JSON.parse(request.postData || "{}") });
+          return accept
+            ? { type: "application/json", headers: cors, body: JSON.stringify({ status: "completed", output: [{ type: "reasoning", summary: [] }, { type: "message", role: "assistant", content: [{ type: "output_text", text: "A stand-in insight." }] }] }) }
+            : { status: 400, type: "application/json", headers: cors, body: JSON.stringify({ code: "invalid-argument", error: "Incorrect API key provided. You can obtain an API key from https://console.x.ai." }) };
+        },
+      },
+    });
+    await page.goto(guest.origin + "/?demo=1&lock=0");
+    await page.waitFor(`${inRoom} || document.querySelector('#onboardingSheet').classList.contains('is-open')`, { label: "demo for insights" });
+    if (!(await page.evaluate(inRoom))) await page.click("#btnOnboardSkip");
+    await page.waitFor(`${inRoom} && ${cardCount} >= 5`, { label: "demo cards for insights" });
+    await page.evaluate("document.querySelector('#coachSkip')?.click()");
+    await page.evaluate("document.querySelectorAll('#feedInner .post-card')[1].click()");
+    await page.click("#btnSettings");
+    await page.waitFor("document.querySelector('#settingsSheet').classList.contains('is-open')", { label: "settings" });
+    await page.evaluate("document.querySelector('#apiKeyInput').value = 'xai-stand-in'");
+    await page.click("#btnSaveKey");
+    await page.waitFor("/Key saved/.test(document.querySelector('#toastText').textContent)", { label: "key saved" });
+    await page.click("#btnEnrichInsight");
+    await page.waitFor("/xAI rejected your API key/.test(document.querySelector('#toastText').textContent)", { label: "a rejected key is explained" });
+    ok(sent.length === 1 && sent[0].url === "https://api.x.ai/v1/responses" && sent[0].body.model === "grok-4.7", "Enrich asks the current model");
+    ok(await page.evaluate("/^Mood:/.test(document.querySelector('[data-insight-slot]:not([hidden])')?.textContent || '')"), "the on-device insight takes its place");
+    await page.sleep(400);
+    await shot(page, "10c-rejected-key");
+    await page.click("#toastAction");
+    await page.waitFor("document.querySelector('#settingsSheet').classList.contains('is-open') && document.activeElement.id === 'apiKeyInput'", { label: "the toast leads back to the key field" });
+
+    accept = true;
+    await page.click("#btnEnrichInsight");
+    await page.waitFor("document.querySelector('[data-insight-slot]:not([hidden])')?.textContent === 'A stand-in insight.'", { label: "an enriched insight is shown" });
+    quiet(page, "insights", /400.*api\.x\.ai/);
+    await page.close();
+  }
+
   /* ---------- one release can never run another release's code ---------- */
   if (made) {
     const page = await browser.newPage({ intercept: outside });
@@ -442,6 +531,8 @@ try {
   await browser.close();
   await guest.stop().catch(() => {});
   await signedIn.stop().catch(() => {});
+  await capped.stop().catch(() => {});
+  await closed.stop().catch(() => {});
   await rm(tmp, { recursive: true, force: true });
 }
 

@@ -265,16 +265,43 @@ export function livePage({ token = "", sinceId = "", untilId = "" } = {}) {
     }
     if (status === 0) return { ok: false, error: "offline" };
     const error = data && typeof data.error === "string" ? data.error : status === 401 ? "signed_out" : "not_configured";
+    const retryAt = data ? Number(data.retryAt) : 0;
     return {
       ok: false,
       error,
-      retryAt: data && Number(data.retryAt) > 0 ? Number(data.retryAt) : 0,
+      // Milliseconds since 1970, as the server sends it.
+      retryAt: Number.isFinite(retryAt) && retryAt > 0 ? retryAt : 0,
+      budget: data && (data.budget === "user" || data.budget === "global") ? data.budget : "",
       detail: data && typeof data.detail === "string" ? text(data.detail, 240) : "",
     };
   };
   const result = queue.then(run, run);
   queue = result.catch(() => {});
   return result;
+}
+
+function clock(ms) {
+  try {
+    return new Date(ms).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  } catch (_) {
+    return "";
+  }
+}
+
+/**
+ * What to tell the reader, and until when (ms) to stop asking by itself, after
+ * a "rate_limited" answer: X asked for a pause, or today's read budget on this
+ * site is used up.
+ */
+export function livePause(result, now = Date.now()) {
+  const known = result.retryAt > now && result.retryAt - now <= 2 * 86400000;
+  const at = known ? clock(result.retryAt) : "";
+  const until = known ? result.retryAt : now + 5 * 60 * 1000;
+  if (result.budget === "user" || result.budget === "global") {
+    const why = result.budget === "user" ? "You have reached today's Live X limit." : "Live X has reached today's limit for this site.";
+    return { until, line: `${why} New posts can load ${at ? `after ${at}` : "tomorrow"}.` };
+  }
+  return { until, line: at ? `X asked for a pause. Try again after ${at}.` : "X asked for a pause. Try again in a few minutes." };
 }
 
 export async function liveSignOut() {

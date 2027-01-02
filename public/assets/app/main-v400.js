@@ -56,7 +56,7 @@ import { nextSceneId, sceneName } from "./render/scenes.js";
 import { sampleAmbient } from "./ambient.js";
 import { bindGestures } from "./gestures.js";
 import { disposeAudio, setSpatialAudioEnabled, updateSpatialAudio } from "./audio-spatial.js";
-import { enrichWithXai, localInsight } from "./insights.js";
+import { enrichProblem, enrichWithXai, localInsight } from "./insights.js";
 import { clearSpot, pinCard, unpinCard } from "./pins.js";
 import { createNote } from "./notes.js";
 import { anchorForPlace, listPlaces, originForSave } from "./places.js";
@@ -839,6 +839,8 @@ function showInsight(node) {
   return slot;
 }
 
+const enriching = new WeakSet(); // insight bubbles still waiting on xAI
+
 async function enrichFocused() {
   const node = cardNode(state.focusId);
   if (!node) {
@@ -863,15 +865,24 @@ async function enrichFocused() {
     return;
   }
   closeSheets();
+  if (enriching.has(slot)) return;
+  enriching.add(slot);
   slot.textContent = "Asking api.x.ai about this card's text...";
   slot.dataset.kind = "remote";
   slot.hidden = false;
   try {
     slot.textContent = await enrichWithXai(node.dataset.body || "", key);
-  } catch (_) {
+  } catch (err) {
     slot.textContent = localInsight(node);
     slot.dataset.kind = "local";
-    toast("Enrich did not work. Showing the on-device insight.");
+    const fixKey = () => {
+      openSheet("settingsSheet", { focus: "#apiKeyInput" });
+      $("#apiKeyInput")?.scrollIntoView({ block: "center" });
+    };
+    const fix = err?.code === "bad-key" ? { action: "Settings", onAction: fixKey } : {};
+    toast(enrichProblem(err), { duration: 6000, ...fix });
+  } finally {
+    enriching.delete(slot);
   }
 }
 

@@ -1,4 +1,4 @@
-# X-Ray 4.2.0 - Grounded Reality
+# X-Ray 4.2.1 - Grounded Reality
 
 ![The X-Ray demo room: a feed of glass cards hanging in a painted studio, with two pinned cards on the walls.](docs/room.jpg)
 
@@ -11,7 +11,11 @@ Spatial posts over live camera, on this device. Float your own live X home timel
 - **Original experimental app:** https://x-ray.grok.me/
 - **Concept:** [@suddenlyjon](https://x.com/suddenlyjon)
 - **License:** MIT
-- **Version:** 4.2.0 (`VERSION` + [CHANGELOG.md](./CHANGELOG.md))
+- **Version:** 4.2.1 (`VERSION` + [CHANGELOG.md](./CHANGELOG.md))
+
+## What's new in 4.2.1
+
+Live X keeps to daily read budgets, one per person and one for the whole site, and says when new posts can load. Enrich insight uses a current Grok model and explains a rejected xAI key. Full notes in [CHANGELOG.md](./CHANGELOG.md).
 
 ## What's new in 4.2.0
 
@@ -109,7 +113,7 @@ Guests never contact X. The page asks this site whether sign-in is switched on, 
 
 What can leave the browser:
 
-- Sign in with X, only if you choose it. The sign-in is kept in an encrypted cookie that page scripts cannot read. This site asks X for your home timeline and passes it to your browser without storing it; there is no database. Pictures in the timeline load from X's image servers. The last timeline is kept on the device so the room opens quickly, and is removed on sign-out. X-Ray asks for read access only: it cannot post, like, follow, or read messages.
+- Sign in with X, only if you choose it. The sign-in is kept in an encrypted cookie that page scripts cannot read. This site asks X for your home timeline and passes it to your browser without storing it. The server keeps only a count of that day's reads, under a keyed hash that changes daily, to enforce the read budgets. Pictures in the timeline load from X's image servers. The last timeline is kept on the device so the room opens quickly, and is removed on sign-out. X-Ray asks for read access only: it cannot post, like, follow, or read messages.
 
 - Shared Reality: SDP and ICE to set up the connection. While a room is connected, pin positions, handle labels, up to 180 characters of each pin's text, and reactions go to the other device (never video). Anchors sync only while the data channel is up. NAT may block rooms. No TURN server.
 - Optional Enrich: post text to `api.x.ai` only if you paste a key and tap Enrich
@@ -135,6 +139,8 @@ It is off until the site owner sets it up. Until then Connect X explains what is
 Step by step, with how it works and how to try it locally: [docs/X_OAUTH_SETUP.md](./docs/X_OAUTH_SETUP.md).
 
 Sign-in is OAuth 2.0 with PKCE, handled by Cloudflare Pages Functions in `functions/api/x/`. The browser only ever talks to this site's own `/api/x/` endpoints, never to X's API, and no credential is ever in page scripts.
+
+X charges per post, so the feed is capped at 150 posts a day per person and 600 for the whole site unless `X_USER_DAILY_READS` and `X_GLOBAL_DAILY_READS` say otherwise. Bind a D1 database as `X_BUDGET_DB` so the cap holds across Cloudflare. See [Daily read budgets](./docs/X_OAUTH_SETUP.md#daily-read-budgets).
 
 ## Quick start
 
@@ -221,7 +227,9 @@ That runs every `scripts/test_*` file. Each can also be run by itself. They need
 | `test_legibility.mjs` | Glass blend, Text shadow, auto-tint, and Ghost mode |
 | `test_x_oauth.mjs` | Sign in with X: PKCE, sealed cookies, token exchange and renewal, sign-out |
 | `test_x_feed.mjs` | Turning X's timeline into room cards, paging, rate limits |
+| `test_x_budget.mjs` | Daily read budgets for the live feed, in memory, KV, and D1 (D1 needs Node 22.13 or later) |
 | `test_x_client.mjs` | The browser side of Live X, run against the real endpoints and a stand-in for X |
+| `test_insights.mjs` | Enrich insight: the xAI model, limits, timeout, and error messages |
 | `test_pose.mjs`, `test_room_view.mjs` | Sensor and projection maths |
 | `test_share_protocol.mjs`, `test_webrtc_room.mjs`, `test_signal_worker.mjs` | Room-field parsing, room codes, the signaling worker |
 | `test_owned_feed.mjs`, `test_places.mjs`, `test_qr.mjs` | Feed import, places, the QR encoder |
@@ -271,7 +279,7 @@ public/
   _headers               # security and caching headers
 functions/
   api/x/                 # Sign in with X endpoints (login, callback, me, feed, logout)
-  _lib/                  # PKCE, sealed cookies, timeline to room cards
+  _lib/                  # PKCE, sealed cookies, read budgets, timeline to room cards
 scripts/                 # build, tests, and the preview server
 workers/signal/          # optional ephemeral WebRTC signaling
 ```

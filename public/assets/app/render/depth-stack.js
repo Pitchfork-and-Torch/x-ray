@@ -384,9 +384,10 @@ function streamFootNode() {
   foot.className = "stream-foot";
   foot.id = "streamFoot";
   const x = state.x;
+  const note = x.limitNote && !x.loading ? `<p>${escapeHtml(x.limitNote)}</p>` : "";
   foot.innerHTML = x.ended
-    ? `<p>That is everything for now. Pull down at the top for new posts.</p>`
-    : `<button type="button" class="btn btn-secondary btn-sm" data-x-action="older"${x.loading ? " disabled" : ""}>${x.loading ? "Loading..." : "Load older posts"}</button>`;
+    ? note || `<p>That is everything for now. Pull down at the top for new posts.</p>`
+    : `${note}<button type="button" class="btn btn-secondary btn-sm" data-x-action="older"${x.loading ? " disabled" : ""}>${x.loading ? "Loading..." : note ? "Try again" : "Load older posts"}</button>`;
   return foot;
 }
 

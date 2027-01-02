@@ -10,6 +10,7 @@ import {
   clearLiveCache,
   composeLive,
   livePage,
+  livePause,
   liveSignOut,
   liveStatus,
   loadLiveCache,
@@ -46,6 +47,8 @@ function resetTimeline() {
   x.newestId = "";
   x.fetchedAt = 0;
   x.error = "";
+  x.limitNote = "";
+  pauseUntil = 0;
 }
 
 /** Put the timeline and the room's pins together and redraw. */
@@ -100,22 +103,12 @@ export function liveReady() {
 
 /* ---------- messages ---------- */
 
-function clock(seconds) {
-  try {
-    return new Date(seconds * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  } catch (_) {
-    return "";
-  }
-}
-
 function explain(result) {
   switch (result.error) {
     case "signed_out":
       return "Your X sign-in ended. Sign in again to refresh.";
-    case "rate_limited": {
-      const at = result.retryAt ? clock(result.retryAt) : "";
-      return at ? `X asked for a pause. Try again after ${at}.` : "X asked for a pause. Try again in a few minutes.";
-    }
+    case "rate_limited":
+      return livePause(result).line;
     case "forbidden":
       return "X did not allow this timeline to be read. The X app behind this site may need a higher access level.";
     case "offline":
@@ -135,11 +128,21 @@ function fail(result, quiet) {
     x.user = null;
     toast(line, { action: "Sign in", onAction: () => signIn() });
   } else {
-    if (result.error === "rate_limited") pauseUntil = result.retryAt ? result.retryAt * 1000 : Date.now() + 5 * 60 * 1000;
+    if (result.error === "rate_limited") pauseUntil = livePause(result).until;
+    // A used-up daily limit lasts for hours, so the end of the stream keeps saying so.
+    x.limitNote = result.error === "rate_limited" && result.budget ? line : "";
     if (result.error === "not_configured") x.status = "unconfigured";
     if (!quiet) toast(line, { duration: 4200 });
   }
   renderLive();
+}
+
+function endPause() {
+  pauseUntil = 0;
+  if (!x.limitNote) return;
+  x.limitNote = "";
+  x.error = "";
+  refreshStreamFoot();
 }
 
 /* ---------- the timeline ---------- */
@@ -169,6 +172,7 @@ export async function refreshLive({ quiet = false } = {}) {
     return false;
   }
   if (page.user) x.user = page.user;
+  endPause();
   let added = page.cards.length;
   if (first) {
     x.cards = page.cards;
@@ -212,6 +216,7 @@ export async function loadOlder({ quiet = false } = {}) {
     refreshStreamFoot();
     return false;
   }
+  endPause();
   const have = new Set(x.cards.map((c) => c.id));
   const fresh = page.cards.filter((c) => !have.has(c.id));
   const merged = mergeOlder(x.cards, page.cards);
