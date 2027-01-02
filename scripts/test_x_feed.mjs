@@ -20,7 +20,8 @@ function ok(cond, name) {
 
 const ORIGIN = "https://x-ray.example";
 const SECRET = "unit-test-session-secret-0123456789abcdef";
-const ENV = { X_CLIENT_ID: "mock-client-id", X_SESSION_SECRET: SECRET };
+// Roomy budgets: these checks read more than a default day allows. test_x_budget.mjs covers the budgets.
+const ENV = { X_CLIENT_ID: "mock-client-id", X_SESSION_SECRET: SECRET, X_USER_DAILY_READS: "10000", X_GLOBAL_DAILY_READS: "10000" };
 
 function req(pathname, cookie = "") {
   return new Request(ORIGIN + pathname, { headers: cookie ? { Cookie: `${session.SESSION_COOKIE}=${cookie}` } : {} });

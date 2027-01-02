@@ -20,6 +20,8 @@
  * answer "not set up", exactly as an unconfigured deployment does. With --mock-x
  * they are switched on against scripts/mock_x.mjs, so the whole sign-in and
  * timeline flow can be tried with no X account and no network.
+ * X_USER_DAILY_READS and X_GLOBAL_DAILY_READS set the daily read budgets in
+ * either mode. The counts are kept in memory while the server runs.
  */
 import http from "node:http";
 import path from "node:path";
@@ -130,7 +132,9 @@ async function serveLive(req, res, url, live) {
   }
   const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req);
   const request = new Request(`http://${req.headers.host}${req.url}`, { method: req.method, headers, body });
-  const out = await handler(request, live.env, live.mock ? { fetch: live.mock.fetch } : {});
+  const deps = { budgetStore: live.budgetStore };
+  if (live.mock) deps.fetch = live.mock.fetch;
+  const out = await handler(request, live.env, deps);
   const reply = {};
   out.headers.forEach((value, key) => {
     if (key !== "set-cookie") reply[key] = value;
@@ -143,6 +147,10 @@ async function serveLive(req, res, url, live) {
   }
   res.writeHead(out.status, reply);
   res.end(req.method === "HEAD" ? undefined : Buffer.from(await out.arrayBuffer()));
+}
+
+function budgetsFromShell() {
+  return { X_USER_DAILY_READS: process.env.X_USER_DAILY_READS, X_GLOBAL_DAILY_READS: process.env.X_GLOBAL_DAILY_READS };
 }
 
 export async function createServer({ signal = false, dist = false, site = "", mockX = false, env: liveEnv = null } = {}) {
@@ -166,21 +174,25 @@ export async function createServer({ signal = false, dist = false, site = "", mo
   const load = (rel) => import(pathToFileURL(path.join(root, rel)).href);
   const { ROUTES } = await load("functions/_lib/handlers.js");
   const { AUTHORIZE_URL } = await load("functions/_lib/xauth.js");
+  const { memoryStore } = await load("functions/_lib/budget.js");
   const live = {
     routes: ROUTES,
     authorizeUrl: AUTHORIZE_URL,
     mock: null,
+    budgetStore: memoryStore(),
     env: liveEnv || {
       X_CLIENT_ID: process.env.X_CLIENT_ID,
       X_CLIENT_SECRET: process.env.X_CLIENT_SECRET,
       X_SESSION_SECRET: process.env.X_SESSION_SECRET,
       X_REDIRECT_URI: process.env.X_REDIRECT_URI,
+      ...budgetsFromShell(),
     },
   };
   if (mockX) {
     const { createMockX } = await load("scripts/mock_x.mjs");
     live.mock = typeof mockX === "object" ? mockX : createMockX();
-    live.env = { X_CLIENT_ID: live.mock.clientId, X_SESSION_SECRET: randomBytes(32).toString("base64url") };
+    // `env` given alongside the stand-in can set the read budgets.
+    live.env = { ...(liveEnv || {}), X_CLIENT_ID: live.mock.clientId, X_SESSION_SECRET: randomBytes(32).toString("base64url") };
   }
 
   return http.createServer(async (req, res) => {
@@ -249,7 +261,7 @@ if (isMain) {
   const signal = args.includes("--signal");
   const dist = args.includes("--dist");
   const mockX = args.includes("--mock-x");
-  const server = await createServer({ signal, dist, mockX });
+  const server = await createServer({ signal, dist, mockX, env: mockX ? budgetsFromShell() : null });
   server.listen(port, "127.0.0.1", () => {
     const notes = [dist && "built site", signal && "local signaling on", mockX && "Sign in with X against a stand-in"].filter(Boolean);
     console.log(`X-Ray preview on http://127.0.0.1:${port}/${notes.length ? ` (${notes.join(", ")})` : ""}`);

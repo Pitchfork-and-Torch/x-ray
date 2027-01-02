@@ -1,5 +1,5 @@
 /* X-Ray v4 app state */
-export const VERSION = "4.2.0";
+export const VERSION = "4.2.1";
 
 export const STORAGE_KEY = "xray-v3-settings";
 export const LOCALE_KEY = "xray-v3-locale";
@@ -88,6 +88,7 @@ export const state = {
     fetchedAt: 0,
     loading: false,
     error: "",
+    limitNote: "", // shown at the end of the stream while today's read limit is used up
     missing: [],
     callbackUrl: "",
   },

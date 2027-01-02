@@ -96,7 +96,7 @@ export const I18N = {
     lockOff: "LOCK OFF",
     whatsNew: "What's new",
     whatsNewBody:
-      "4.2.0 Grounded Reality. Daylight: card glass is truly see-through now, from ultra-clear to rich frost, and a crisp text shadow keeps posts sharp in full sun. Ghost mode drops the glass in one tap. New: sign in with X to float your own live home timeline in the room. Sign-in is optional and read-only, and guests never contact X. Camera frames stay on this device.",
+      "4.2.1 Grounded Reality. Live X now has a daily limit and tells you when new posts can load, and Enrich insight works again. Daylight: card glass is truly see-through now, from ultra-clear to rich frost, and a crisp text shadow keeps posts sharp in full sun. Ghost mode drops the glass in one tap. New: sign in with X to float your own live home timeline in the room. Sign-in is optional and read-only, and guests never contact X. Camera frames stay on this device.",
     onboardingTitle: "Your feed, your room",
     onboarding1t: "Look around",
     onboarding1: "Turn your phone, or drag on a computer. Cards stay where they are in the room.",
@@ -108,7 +108,7 @@ export const I18N = {
     skipMotion: "Skip motion, drag to look instead",
     privacyTitle: "Privacy",
     privacyBody:
-      "This site does not upload camera frames, photos, motion, imported posts, or place memory. No account is needed. Sign in with X is optional and read-only: your sign-in is kept in an encrypted cookie that scripts on this page cannot read, this site asks X for your home timeline and passes it to this browser without storing it, and pictures in it load from X's image servers. Sign out ends it. Without sign-in, this site never contacts X. While a Shared Reality room is connected, the two devices exchange pin positions, handle labels, up to 180 characters of each pin's text, and reactions. The signaling worker stores SDP and ICE only. If you save an xAI key and tap Enrich, post text goes to api.x.ai from your browser. A visit counter at hits.jonbailey.xyz records page loads, not camera.",
+      "This site does not upload camera frames, photos, motion, imported posts, or place memory. No account is needed. Sign in with X is optional and read-only: your sign-in is kept in an encrypted cookie that scripts on this page cannot read, this site asks X for your home timeline and passes it to this browser without storing it, and pictures in it load from X's image servers. Sign out ends it. For its daily limit, this site keeps a short-lived count of how many posts it loaded, under a scrambled stand-in for your account. Without sign-in, this site never contacts X. While a Shared Reality room is connected, the two devices exchange pin positions, handle labels, up to 180 characters of each pin's text, and reactions. The signaling worker stores SDP and ICE only. If you save an xAI key and tap Enrich, post text goes to api.x.ai from your browser. A visit counter at hits.jonbailey.xyz records page loads, not camera.",
     sharedReality: "Shared Reality",
     createRoom: "Create room",
     joinRoom: "Join room",

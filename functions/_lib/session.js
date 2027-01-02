@@ -1,8 +1,8 @@
 /**
  * Sealed cookies for Sign in with X.
  *
- * The server keeps nothing. The sign-in state and the session both live in the
- * visitor's own browser, inside cookies that page scripts cannot read
+ * The server keeps no sign-ins. The sign-in state and the session both live
+ * in the visitor's own browser, inside cookies that page scripts cannot read
  * (HttpOnly) and that only this site's server can open: each value is
  * encrypted and authenticated with AES-256-GCM under a key derived from
  * X_SESSION_SECRET. A cookie sealed for one purpose cannot be used for another.

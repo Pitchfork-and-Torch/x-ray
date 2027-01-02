@@ -198,7 +198,7 @@ export async function launch({ width = 390, height = 844, scale = 2, cameraClip 
       } else if (msg.method === "Fetch.requestPaused") {
         const url = p.request.url;
         const key = Object.keys(intercept).find((prefix) => url.startsWith(prefix));
-        const reply = key ? intercept[key](url) : null;
+        const reply = key ? intercept[key](url, p.request) : null;
         if (!reply) {
           cmd("Fetch.continueRequest", { requestId: p.requestId }).catch(() => {});
           return;
@@ -209,6 +209,7 @@ export async function launch({ width = 390, height = 844, scale = 2, cameraClip 
           responseHeaders: [
             { name: "Content-Type", value: reply.type || "text/plain" },
             { name: "Access-Control-Allow-Origin", value: "*" },
+            ...Object.entries(reply.headers || {}).map(([name, value]) => ({ name, value })),
           ],
           body: Buffer.from(reply.body || "").toString("base64"),
         }).catch(() => {});

@@ -170,7 +170,7 @@ answer(() => jsonReply({ configured: true, signedIn: true, user: { username: "no
 ok((await live.liveStatus()).state === "signed-out", "a profile without a real username does not count as signed in");
 
 // The real endpoints, with the stand-in for X behind them, end to end through the client.
-const env = { X_CLIENT_ID: mock.clientId, X_SESSION_SECRET: "k".repeat(48) };
+const env = { X_CLIENT_ID: mock.clientId, X_SESSION_SECRET: "k".repeat(48), X_USER_DAILY_READS: "10000", X_GLOBAL_DAILY_READS: "10000" };
 let jar = "";
 const site = async (pathname, init = {}) => {
   const url = new URL(pathname, "https://x-ray.test");
@@ -219,6 +219,15 @@ mock.flags.rateLimited = true;
 const limited = await live.livePage();
 ok(!limited.ok && limited.error === "rate_limited" && limited.retryAt > 0, "a pause asked for by X is passed on with its end time");
 mock.flags.rateLimited = false;
+{
+  const pause = live.livePause(limited);
+  const left = pause.until - Date.now();
+  ok(left > 14 * 60e3 && left <= 15 * 60e3, `the room waits as long as X asked, 15 minutes here (${Math.round(left / 1000)}s)`);
+  const shownAt = new Date(limited.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  ok(pause.line === `X asked for a pause. Try again after ${shownAt}.`, `the pause names the right time (${pause.line})`);
+  const vague = live.livePause({ error: "rate_limited", retryAt: 0 }, now);
+  ok(vague.until === now + 5 * 60e3 && /few minutes/.test(vague.line), "a pause with no end time lasts five minutes");
+}
 
 ok((await live.liveSignOut()) === true, "sign-out succeeds");
 ok(asked[asked.length - 1].init.method === "POST", "sign-out is a POST");

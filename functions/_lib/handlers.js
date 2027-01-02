@@ -9,8 +9,9 @@
  *   GET  /api/x/feed      the signed-in user's home timeline as cards
  *   POST /api/x/logout    sign out
  *
- * Nothing is stored on the server. Tokens live only in an encrypted cookie in
- * the visitor's browser, and timeline posts pass through without being kept.
+ * Tokens live only in an encrypted cookie in the visitor's browser, and
+ * timeline posts pass through without being kept. The one thing the server
+ * may keep is a count of the day's reads (see budget.js).
  */
 import {
   OAUTH_COOKIE,
@@ -34,7 +35,8 @@ import {
   refreshTokens,
   revokeToken,
 } from "./xauth.js";
-import { normalizeTimeline, pagingFrom, timelineUrl } from "./timeline.js";
+import { PAGE_SIZE, normalizeTimeline, pagingFrom, timelineUrl } from "./timeline.js";
+import { reserveReads, storeFor } from "./budget.js";
 
 const SESSION_PURPOSE = "session";
 const OAUTH_PURPOSE = "oauth";
@@ -51,8 +53,8 @@ const PRIVATE = {
   "Referrer-Policy": "no-referrer",
 };
 
-function json(body, status = 200, cookies = []) {
-  const headers = new Headers({ ...PRIVATE, "Content-Type": "application/json; charset=utf-8" });
+function json(body, status = 200, cookies = [], extra = {}) {
+  const headers = new Headers({ ...PRIVATE, ...extra, "Content-Type": "application/json; charset=utf-8" });
   for (const line of cookies) headers.append("Set-Cookie", line);
   return new Response(JSON.stringify(body), { status, headers });
 }
@@ -138,8 +140,8 @@ export async function handleMe(request, env) {
   );
 }
 
-function timelineCall(session, paging, fields, fetcher) {
-  return fetcher(timelineUrl(session.u.id, paging, fields), {
+function timelineCall(session, paging, fields, fetcher, limit) {
+  return fetcher(timelineUrl(session.u.id, paging, fields, limit), {
     headers: { Authorization: `Bearer ${session.at}`, Accept: "application/json" },
   });
 }
@@ -154,15 +156,48 @@ async function problemText(res) {
   }
 }
 
+/**
+ * `deps` is for the preview server and tests: `fetch`, `now` (a clock for the
+ * budgets), and `budgetStore` (counts to use when no storage is bound).
+ */
 export async function handleFeed(request, env, deps = {}) {
   const fetcher = deps.fetch || defaultFetch;
   const config = readConfig(env, request);
   if (!config.configured) return json({ error: "not_configured", configured: false }, 503);
 
-  let { session } = await readSession(request, config);
-  const signedOut = () => json({ error: "signed_out", configured: true }, 401, [clearCookieLine(SESSION_COOKIE)]);
+  const { session } = await readSession(request, config);
   if (!session) return signedOut();
 
+  // Spend from today's budgets before anything is asked of X.
+  const now = deps.now ? deps.now() : Date.now();
+  const budget = await reserveReads(env, {
+    secret: config.sessionSecret,
+    userId: session.u.id,
+    want: PAGE_SIZE,
+    now,
+    store: storeFor(env, deps.budgetStore || undefined),
+  });
+  if (!budget.ok) {
+    if (budget.over === "unavailable") return json({ error: "unavailable" }, 503, [], { "Retry-After": "60" });
+    // The same shape as a pause asked for by X, so pages from earlier releases wait too.
+    const wait = Math.max(1, Math.ceil((budget.resetAt - now) / 1000));
+    return json({ error: "rate_limited", budget: budget.over, retryAt: budget.resetAt }, 429, [], { "Retry-After": String(wait) });
+  }
+
+  // Until X has answered, assume the whole page was read.
+  const spend = { reads: 0 };
+  try {
+    return await readFeed(request, config, session, fetcher, budget.granted, spend);
+  } finally {
+    await budget.settle(spend.reads);
+  }
+}
+
+function signedOut() {
+  return json({ error: "signed_out", configured: true }, 401, [clearCookieLine(SESSION_COOKIE)]);
+}
+
+async function readFeed(request, config, session, fetcher, limit, spend) {
   const cookies = [];
   const renew = async () => {
     if (!session.rt) return false;
@@ -174,6 +209,15 @@ export async function handleFeed(request, env, deps = {}) {
     return true;
   };
   const unavailable = () => json({ error: "unavailable" }, 502, cookies);
+  const ask = (paging, fields) => {
+    // If the answer is lost on the way, X may still have served the page.
+    spend.reads = limit;
+    return timelineCall(session, paging, fields, fetcher, limit).then((res) => {
+      // Every request that reaches X costs at least one read, so empty and refused ones are bounded too.
+      if (!res.ok) spend.reads = 1;
+      return res;
+    });
+  };
 
   let renewedOnce = false;
   if (session.exp - REFRESH_MARGIN <= Date.now() / 1000) {
@@ -187,16 +231,16 @@ export async function handleFeed(request, env, deps = {}) {
   let fields = "rich";
   let res;
   try {
-    res = await timelineCall(session, paging, fields, fetcher);
+    res = await ask(paging, fields);
     if (res.status === 401 && !renewedOnce) {
       const result = await renew();
       if (result === "later") return unavailable();
       if (!result) return signedOut();
-      res = await timelineCall(session, paging, fields, fetcher);
+      res = await ask(paging, fields);
     }
     if (res.status === 400) {
       fields = "basic";
-      res = await timelineCall(session, paging, fields, fetcher);
+      res = await ask(paging, fields);
     }
   } catch (_) {
     return unavailable();
@@ -218,6 +262,7 @@ export async function handleFeed(request, env, deps = {}) {
   } catch (_) {
     return unavailable();
   }
+  spend.reads = Math.max(1, payload && Array.isArray(payload.data) ? payload.data.length : 0);
   const page = normalizeTimeline(payload);
   return json({ ...page, user: publicUser(session.u), fetchedAt: Date.now() }, 200, cookies);
 }

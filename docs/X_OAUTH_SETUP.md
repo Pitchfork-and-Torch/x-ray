@@ -2,7 +2,7 @@
 
 X-Ray can float a signed-in visitor's own X home timeline in the room. It is off until the site owner sets it up. Until then, Connect X explains that sign-in is not switched on, and Demo Reality, Feed Bay, Places, and Shared Reality work exactly as before.
 
-Setup takes three values and one callback URL.
+Setup takes three values and one callback URL. X bills for the posts it returns, so also look at [Daily read budgets](#daily-read-budgets) before opening sign-in to others.
 
 ## What you need
 
@@ -67,6 +67,48 @@ If it says `"configured": false`, the `missing` list names what is not set (or, 
 
 Then open the site and tap **Connect X**. After approving on X you land back in the room with your timeline, and the feed chip reads `LIVE X @yourhandle`.
 
+## Daily read budgets
+
+X charges for every post its API returns, and anyone with an X account can sign in. So `/api/x/feed` keeps two daily budgets: one for each signed-in person and one for the whole site. They are on from the first deploy, with these defaults:
+
+| Variable | Default | What it limits |
+|----------|---------|----------------|
+| `X_USER_DAILY_READS` | 150 | Reads per day for one X account |
+| `X_GLOBAL_DAILY_READS` | 600 | Reads per day for everyone together |
+
+### How reads are counted
+
+- One read is one post returned by X. A full page is 30 reads. A refresh that finds two new posts costs 2.
+- Every request that reaches X costs at least 1 read, including a refresh with nothing new and a request X refuses. This keeps a flood of empty requests bounded too.
+- Before asking X, the endpoint sets aside up to 30 reads and asks for no more than that. What X does not return goes back into the budget. If X's answer is lost on the way, the whole amount stays counted.
+- Both budgets start again at midnight UTC, the same day boundary X uses when it bills.
+- When a budget is used up, the endpoint answers `429` with `{"error": "rate_limited", "budget": "user" or "global", "retryAt": <midnight UTC in ms>}` and does not call X. The room says the daily limit is reached and when new posts can load. Posts already loaded stay on screen, and the visitor stays signed in.
+
+### Choosing the numbers
+
+At the time of writing X lists post reads at $0.005 each, so 150 reads is about $0.75 and 600 is about $3.00 a day. X also bills separately for media returned with those posts, which these budgets do not count, and it charges only once a day for the same post, which they count every time. Check [X's pricing](https://docs.x.com/x-api/getting-started/pricing) and set a spending limit for the X app as well.
+
+To change a budget, add the variable in Cloudflare Pages next to the others (step 3) and deploy again. Use a whole number. `0` stops all timeline reads. Anything that is not a whole number is ignored and the default applies.
+
+### Where the counts are kept
+
+Bind one of these so that every copy of the endpoint shares the same counts. Without either, each running copy counts in its own memory. That works with no setup, but Cloudflare runs several copies and restarts them often, so the real total can pass the budget.
+
+**D1 database (recommended).** Counts are exact, even when many requests arrive together.
+
+1. In the Cloudflare dashboard, open **D1 SQL database**, choose **Create Database**, and name it `xray-read-budget`. Or run `npx wrangler d1 create xray-read-budget`.
+2. Go to **Workers & Pages**, then `x-ray-jonbailey`, then **Settings**, **Bindings**, **Add**, **D1 database**.
+3. Set **Variable name** to `X_BUDGET_DB` and pick `xray-read-budget`.
+4. Deploy again. The table `x_read_budget` is created on the first timeline request.
+
+**KV namespace (alternative).** Do the same with a **Workers KV** namespace bound as `X_BUDGET_KV`. KV suits a quiet site. It accepts about one write a second to the same key, so requests close together wait a moment, and counts can take up to a minute to reach other regions. Requests made at the same moment in different places can therefore go somewhat over budget. Each request makes up to two writes, and KV's free plan allows 1,000 writes a day.
+
+If both are bound, D1 is used. If bound storage fails, the endpoint answers `503` and does not call X until storage works again. The reason appears in the Pages Functions logs.
+
+The counts hold no posts, tokens, or X ids. Each person appears as a keyed hash of their X id and the date, made with `X_SESSION_SECRET`, so the same person looks different each day. D1 drops earlier days on the next request. KV entries expire an hour after the day ends.
+
+The signaling worker is left out of this on purpose. It stores SDP and ICE only, for two hours, and is deployed separately.
+
 ## How it works
 
 The browser never holds a credential and never calls X's API. Everything goes through five small endpoints on this site, which run as Cloudflare Pages Functions from `functions/api/x/`:
@@ -76,13 +118,13 @@ The browser never holds a credential and never calls X's API. Everything goes th
 | `GET /api/x/login` (also `/api/x/auth`) | Starts sign-in. Makes a one-time PKCE verifier and state, seals them in a ten-minute cookie, and sends the visitor to `https://x.com/i/oauth2/authorize` |
 | `GET /api/x/callback` | X sends the visitor back here. Checks the state, trades the code for tokens at `https://api.x.com/2/oauth2/token`, reads the profile, seals the session in a cookie, and returns to `/` |
 | `GET /api/x/me` (also `/api/x/status`) | Says whether sign-in is switched on and who is signed in. Never returns a token |
-| `GET /api/x/feed` | Reads the signed-in visitor's home timeline, newest first, and returns it as room cards. Takes `pagination_token` for older posts and `since_id` for new ones. Renews the access token by itself when it runs out |
+| `GET /api/x/feed` | Reads the signed-in visitor's home timeline, newest first, and returns it as room cards. Takes `pagination_token` for older posts and `since_id` for new ones. Renews the access token by itself when it runs out. Spends from the daily read budgets first |
 | `POST /api/x/logout` | Asks X to revoke the tokens and clears the cookie. Accepts requests from this site only |
 
 Things worth knowing:
 
 - **The cookie.** The session lives in one cookie, `__Host-xray_session`, set `HttpOnly; Secure; SameSite=Lax`. Page scripts cannot read it, and it is only ever sent to this site. Its contents are encrypted with AES-256-GCM under a key derived from `X_SESSION_SECRET`, so it cannot be read or altered without that secret. It lasts 60 days, or until sign-out.
-- **Nothing is stored on the server.** There is no database and no log of timelines. Each request carries its own session, and the timeline is passed straight through to the browser.
+- **No sign-ins or timelines are stored on the server.** Each request carries its own session, and the timeline is passed straight through to the browser. The only thing kept is the day's count of reads, under a hashed name (see [Daily read budgets](#daily-read-budgets)).
 - **On the device.** The browser keeps the last timeline it loaded so the room opens at once next time, and drops it on sign-out. Pinned live posts are kept with your places.
 - **Pictures** load from X's image servers (`pbs.twimg.com`, `abs.twimg.com`). Those are the only outside hosts the Content Security Policy allows images from.
 - **Guests never contact X.** Without sign-in the page makes one request to this site's own `/api/x/me` and nothing else.
@@ -106,6 +148,13 @@ node .\scripts\serve.mjs --mock-x
 ```
 
 Open http://127.0.0.1:8788/ and tap Connect X. The sign-in, the timeline, paging, token renewal, and sign-out all run through the same code that runs in production.
+
+The daily read budgets apply here too and are counted in memory. To see what a used-up budget looks like, start with a small one:
+
+```powershell
+$env:X_USER_DAILY_READS = "40"
+node .\scripts\serve.mjs --mock-x
+```
 
 To use a real X app locally, add `http://127.0.0.1:8788/api/x/callback` to the app's callback list and start the preview server with the three values in the environment:
 

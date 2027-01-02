@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.2.1 - Steady limits (2027-01-02)
+
+Two fixes. Codename stays Grounded Reality.
+
+### Live X
+
+- The feed endpoint now keeps daily read budgets: 150 posts per person and 600 for the whole site by default, set with `X_USER_DAILY_READS` and `X_GLOBAL_DAILY_READS`. Before, every request from a signed-in visitor went straight to X's paid API.
+- Budgets reset at midnight UTC. When one is used up, the endpoint answers `429` without calling X, and the room says when new posts can load. Posts already loaded stay.
+- Counts are shared through an optional D1 binding (`X_BUDGET_DB`, recommended) or KV binding (`X_BUDGET_KV`). With neither, each running copy counts in memory. Only counts under a daily keyed hash are kept. See `docs/X_OAUTH_SETUP.md`.
+- Fixed the time shown when X asks for a pause. The room read milliseconds as seconds, so it named the wrong time and stopped refreshing by itself until the page was reloaded.
+
+### Insights
+
+- Enrich insight asks `grok-4.7` through the Responses API. The model it used, `grok-2-latest`, is retired. Requests use low reasoning effort, cap the answer at 400 tokens, give up after 60 seconds, and ask xAI not to store them.
+- A rejected xAI key now says so and offers a way back to Settings. Timeouts, rate limits, and missing credits have their own messages too.
+
+### Under the hood
+
+- New checks: `test_x_budget.mjs` and `test_insights.mjs`. The browser walk-through also covers a used-up budget and a rejected xAI key.
+
 ## 4.2.0 - Daylight (2026-12-20)
 
 See the world through your feed, and put your real feed in it. Codename stays Grounded Reality.

@@ -46,10 +46,11 @@ export function pagingFrom(searchParams) {
   };
 }
 
-/** The reverse-chronological home timeline request for one signed-in user. */
-export function timelineUrl(userId, paging = {}, fields = "rich") {
+/** The reverse-chronological home timeline request for one signed-in user. `limit` asks for a shorter page. */
+export function timelineUrl(userId, paging = {}, fields = "rich", limit = PAGE_SIZE) {
   const url = new URL(`${API_BASE}/users/${encodeURIComponent(userId)}/timelines/reverse_chronological`);
-  const params = new URLSearchParams({ max_results: String(PAGE_SIZE), ...FIELD_SETS[fields] });
+  const size = Number.isInteger(limit) && limit >= 1 && limit < PAGE_SIZE ? limit : PAGE_SIZE;
+  const params = new URLSearchParams({ max_results: String(size), ...FIELD_SETS[fields] });
   if (paging.token) params.set("pagination_token", paging.token);
   if (paging.sinceId) params.set("since_id", paging.sinceId);
   if (paging.untilId) params.set("until_id", paging.untilId);
