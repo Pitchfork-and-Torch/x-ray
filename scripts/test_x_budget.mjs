@@ -58,14 +58,14 @@ function fakeKv() {
 
 /** D1's binding over the SQLite built into Node 22.13 and later. */
 async function sqlite() {
-  const listeners = process.listeners("warning");
-  process.removeAllListeners("warning");
+  const emit = process.emitWarning;
+  process.emitWarning = (warning, ...rest) => (/SQLite/.test(String(warning)) ? undefined : emit.call(process, warning, ...rest));
   try {
     return (await import("node:sqlite")).DatabaseSync;
   } catch (_) {
     return null;
   } finally {
-    for (const fn of listeners) process.on("warning", fn);
+    process.emitWarning = emit;
   }
 }
 const DatabaseSync = await sqlite();
